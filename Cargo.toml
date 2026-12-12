@@ -1,0 +1,68 @@
+[workspace]
+members = [".", "crates/lens-hub", "crates/lensoxus-native-test"]
+default-members = ["."]
+resolver = "2"
+
+[patch.crates-io]
+stylo = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+stylo_traits = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+stylo_atoms = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+stylo_static_prefs = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+stylo_dom = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+selectors = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+servo_arc = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+stylo_malloc_size_of = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+to_shmem = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+to_shmem_derive = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+stylo_derive = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.dev.package.lenscore]
+opt-level = 0
+debug = "line-tables-only"
+
+[package]
+name = "lensoxus"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["SpanLane Contributors"]
+repository = "https://github.com/spanlane/lensoxus"
+homepage = "https://github.com/spanlane/lensoxus"
+autotests = false
+
+[features]
+default = ["blitz-native", "blitz-capture", "hub-client"]
+blitz-native = ["dep:blitz-dom", "dep:blitz-traits", "dep:dioxus-native"]
+blitz-capture = [
+    "blitz-native",
+    "dep:blitz-paint",
+    "dep:anyrender",
+    "dep:anyrender_vello_cpu",
+    "dep:peniko",
+    "dep:png",
+]
+hub-client = ["dep:lens-hub"]
+
+[dependencies]
+lenscore = { path = "../lenscore", version = "0.1.0", features = ["serde"] }
+lens-hub = { path = "crates/lens-hub", version = "0.1.0", default-features = false, features = ["client"], optional = true }
+dioxus = { version = "0.8.0-alpha.4", default-features = false, features = ["hooks", "html", "mounted", "signals", "macro"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14", optional = true }
+blitz-paint = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14", default-features = false, features = ["svg"], optional = true }
+blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14", optional = true }
+dioxus-native = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14", features = ["prelude"], optional = true }
+anyrender = { version = "0.16.0", optional = true }
+anyrender_vello_cpu = { version = "0.20.0", optional = true }
+peniko = { version = "0.6.0", optional = true }
+png = { version = "0.17", optional = true }
