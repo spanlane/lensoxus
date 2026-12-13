@@ -30,9 +30,10 @@ debug = "line-tables-only"
 
 [package]
 name = "lensoxus"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+description = "Interactive visual UI inspector overlay, Dual-Lane inlay registry, and Blitz Native host adapter for Dioxus applications."
 authors = ["SpanLane Contributors"]
 repository = "https://github.com/spanlane/lensoxus"
 homepage = "https://github.com/spanlane/lensoxus"
@@ -52,8 +53,8 @@ blitz-capture = [
 hub-client = ["dep:lens-hub"]
 
 [dependencies]
-lenscore = { git = "https://github.com/spanlane/lenscore.git", tag = "v0.1.0", version = "0.1.0", features = ["serde"] }
-lens-hub = { path = "crates/lens-hub", version = "0.1.0", default-features = false, features = ["client"], optional = true }
+lenscore = { version = "0.1.1", features = ["serde"] }
+lens-hub = { path = "crates/lens-hub", version = "0.1.1", default-features = false, features = ["client"], optional = true }
 dioxus = { version = "0.8.0-alpha.4", default-features = false, features = ["hooks", "html", "mounted", "signals", "macro"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
