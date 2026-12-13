@@ -23,3 +23,7 @@ path = "tests/all.rs"
 [[test]]
 name = "lenshost_e2e"
 path = "tests/lenshost_e2e.rs"
+
+[[test]]
+name = "inlay_delegation"
+path = "tests/inlay_delegation.rs"

@@ -17,6 +17,7 @@ use crate::controller::{
 };
 #[cfg(feature = "hub-client")]
 use crate::hub_sync::{HubCommand, HubSyncConfig, HubSyncWorker};
+use crate::inlay::LensInlayRegistry;
 
 /// Configuration for the [`LensHost`] interactive inspection wrapper component.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +47,7 @@ impl Default for LensHostConfig {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "hub-client"))]
 fn wake_macos_main_runloop() {
     unsafe extern "C" {
         fn CFRunLoopGetMain() -> *mut std::ffi::c_void;
@@ -108,6 +109,7 @@ fn read_viewport_size(
 #[derive(Clone)]
 struct SharedHostRuntime {
     controller: Rc<RefCell<LensController>>,
+    inlay_registry: LensInlayRegistry,
     host_handle: Rc<RefCell<Option<dioxus_native::NodeHandle>>>,
     overlay_root_handle: Rc<RefCell<Option<dioxus_native::NodeHandle>>>,
     last_viewport: Rc<Cell<(f32, f32)>>,
@@ -159,17 +161,17 @@ fn LensNativeWindowBridge(runtime: SharedHostRuntime) -> Element {
                 || event.physical_key == PhysicalKey::Code(KeyCode::Escape);
 
             if toggle_chord {
-                let picker_now = {
+                let _picker_now = {
                     let mut ctrl = rt_for_event.controller.borrow_mut();
                     ctrl.toggle_picker();
                     ctrl.picker_active
                 };
                 #[cfg(feature = "hub-client")]
-                rt_for_event.send_hub(HubCommand::SetPickerMode(picker_now));
+                rt_for_event.send_hub(HubCommand::SetPickerMode(_picker_now));
                 rt_for_event.bump_rev();
                 window_for_event.request_redraw();
             } else if is_escape {
-                let (handled, picker_after, picker_changed) = {
+                let (handled, _picker_after, _picker_changed) = {
                     let mut ctrl = rt_for_event.controller.borrow_mut();
                     let was_picking = ctrl.picker_active;
                     let handled = ctrl.handle_escape();
@@ -177,8 +179,8 @@ fn LensNativeWindowBridge(runtime: SharedHostRuntime) -> Element {
                 };
                 if handled {
                     #[cfg(feature = "hub-client")]
-                    if picker_changed {
-                        rt_for_event.send_hub(HubCommand::SetPickerMode(picker_after));
+                    if _picker_changed {
+                        rt_for_event.send_hub(HubCommand::SetPickerMode(_picker_after));
                     }
                     rt_for_event.bump_rev();
                     window_for_event.request_redraw();
@@ -224,16 +226,28 @@ fn LensNativeWindowBridge(runtime: SharedHostRuntime) -> Element {
 
                 let mut ctrl = rt_for_event.controller.borrow_mut();
                 let before_bounds = ctrl.hover_bounds.state();
-                let before_hover_id = ctrl.hover_target.as_ref().map(|t| t.node_id);
+                let before_hover_key = ctrl
+                    .hover_target
+                    .as_ref()
+                    .map(|t| (t.node_id, t.inlay_slot_id.clone()));
                 let before_popover = ctrl.popover_open;
+                let before_selected_bounds = ctrl.selected_target.as_ref().map(|t| t.bounds);
                 let before_pins: Vec<(Rect, bool)> =
                     ctrl.pins.iter().map(|p| (p.rect, p.orphaned)).collect();
 
-                needs_redraw = ctrl.tick_frame(&doc, dt_ms);
+                needs_redraw = ctrl.tick_frame_with_inlays(
+                    &doc,
+                    dt_ms,
+                    Some(&rt_for_event.inlay_registry),
+                );
 
                 let after_bounds = ctrl.hover_bounds.state();
-                let after_hover_id = ctrl.hover_target.as_ref().map(|t| t.node_id);
+                let after_hover_key = ctrl
+                    .hover_target
+                    .as_ref()
+                    .map(|t| (t.node_id, t.inlay_slot_id.clone()));
                 let after_popover = ctrl.popover_open;
+                let after_selected_bounds = ctrl.selected_target.as_ref().map(|t| t.bounds);
                 let pins_changed = ctrl.pins.len() != before_pins.len()
                     || ctrl
                         .pins
@@ -242,8 +256,9 @@ fn LensNativeWindowBridge(runtime: SharedHostRuntime) -> Element {
                         .any(|(p, (r, o))| p.rect != *r || p.orphaned != *o);
 
                 if before_bounds != after_bounds
-                    || before_hover_id != after_hover_id
+                    || before_hover_key != after_hover_key
                     || before_popover != after_popover
+                    || before_selected_bounds != after_selected_bounds
                     || pins_changed
                 {
                     dirty = true;
@@ -281,6 +296,10 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
         let mut ctrl = LensController::new(config.reduced_motion);
         ctrl.set_picker_active(config.initial_picker_active);
         Rc::new(RefCell::new(ctrl))
+    });
+    let inlay_registry = use_hook(LensInlayRegistry::default);
+    use_hook(|| {
+        provide_context(inlay_registry.clone());
     });
     let host_handle = use_hook(|| Rc::new(RefCell::new(None::<dioxus_native::NodeHandle>)));
     let overlay_root_handle =
@@ -325,6 +344,7 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
 
     let runtime = SharedHostRuntime {
         controller: controller.clone(),
+        inlay_registry: inlay_registry.clone(),
         host_handle: host_handle.clone(),
         overlay_root_handle: overlay_root_handle.clone(),
         last_viewport: last_viewport.clone(),
@@ -501,13 +521,15 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
                                 if vp.0.is_finite() && vp.1.is_finite() && vp.0 > 0.0 && vp.1 > 0.0 {
                                     rt_move.last_viewport.set(vp);
                                 }
-                                let needs_redraw = rt_move.controller.borrow_mut().on_hover_point(
-                                    &mut doc,
-                                    overlay_id,
-                                    &surface_id_move,
-                                    x,
-                                    y,
-                                );
+                                let needs_redraw =
+                                    rt_move.controller.borrow_mut().on_hover_point_with_inlays(
+                                        &mut doc,
+                                        overlay_id,
+                                        &surface_id_move,
+                                        x,
+                                        y,
+                                        Some(&rt_move.inlay_registry),
+                                    );
                                 rt_move.bump_rev();
                                 if needs_redraw && let Some(win) = win_move.as_ref() {
                                     win.request_redraw();
@@ -542,14 +564,16 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
                                 if vp.0.is_finite() && vp.1.is_finite() && vp.0 > 0.0 && vp.1 > 0.0 {
                                     rt_down.last_viewport.set(vp);
                                 }
-                                let selected = rt_down.controller.borrow_mut().on_click_point(
-                                    &mut doc,
-                                    overlay_id,
-                                    &surface_id_down,
-                                    capture_dir_down.as_deref(),
-                                    x,
-                                    y,
-                                );
+                                let selected =
+                                    rt_down.controller.borrow_mut().on_click_point_with_inlays(
+                                        &mut doc,
+                                        overlay_id,
+                                        &surface_id_down,
+                                        capture_dir_down.as_deref(),
+                                        x,
+                                        y,
+                                        Some(&rt_down.inlay_registry),
+                                    );
                                 if let Some(desc) = selected {
                                     #[cfg(feature = "hub-client")]
                                     rt_down.send_hub(HubCommand::PublishSelection(Some(desc)));
@@ -811,13 +835,13 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
                         },
                         onclick: move |evt| {
                             evt.stop_propagation();
-                            let active_now = {
+                            let _active_now = {
                                 let mut ctrl = rt_toggle.controller.borrow_mut();
                                 ctrl.toggle_picker();
                                 ctrl.picker_active
                             };
                             #[cfg(feature = "hub-client")]
-                            rt_toggle.send_hub(HubCommand::SetPickerMode(active_now));
+                            rt_toggle.send_hub(HubCommand::SetPickerMode(_active_now));
                             rt_toggle.bump_rev();
                         },
                         if picker_active { "Picking" } else { "Inspect" }

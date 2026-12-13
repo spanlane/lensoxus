@@ -7,6 +7,7 @@ pub mod controller;
 pub mod host;
 #[cfg(feature = "hub-client")]
 pub mod hub_sync;
+pub mod inlay;
 
 #[cfg(feature = "blitz-native")]
 pub use blitz::*;
@@ -18,6 +19,10 @@ pub use controller::{
 pub use host::{LensHost, LensHostConfig};
 #[cfg(feature = "hub-client")]
 pub use hub_sync::{HubCommand, HubInboundEvent, HubSyncConfig, HubSyncWorker};
+pub use inlay::{
+    LENS_INLAY_SLOT_ATTR, LensInlayDelegate, LensInlayGuard, LensInlayRegistry,
+    ResolvedInlayTarget, use_lens_inlay_registry,
+};
 
 pub mod prelude {
     pub use crate::controller::{
@@ -27,6 +32,10 @@ pub mod prelude {
     pub use crate::host::{LensHost, LensHostConfig};
     #[cfg(feature = "hub-client")]
     pub use crate::hub_sync::{HubCommand, HubInboundEvent, HubSyncConfig, HubSyncWorker};
+    pub use crate::inlay::{
+        LENS_INLAY_SLOT_ATTR, LensInlayDelegate, LensInlayGuard, LensInlayRegistry,
+        ResolvedInlayTarget, use_lens_inlay_registry,
+    };
     pub use lenscore::{
         Annotation, AnnotationIntent, AnnotationSeverity, AnnotationStatus, BorderRadii,
         LensError, LensEvent, LensEventEnvelope, MessageRole, Rect, SurfaceKind, TargetDescriptor,

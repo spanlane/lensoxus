@@ -3,18 +3,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "blitz-native")]
 use std::path::Path;
+#[cfg(feature = "blitz-native")]
+use std::rc::Rc;
 
+#[cfg(feature = "blitz-native")]
+use blitz_dom::traversal::TreeTraverser;
 #[cfg(feature = "blitz-native")]
 use blitz_dom::{BaseDocument, NodeId};
 use lenscore::{
     AnimatedBounds, AnimatedBoundsConfig, Annotation, AnnotationIntent, AnnotationSeverity,
     AnnotationStatus, LensError, LensEvent, Rect, TargetDescriptor,
 };
+#[cfg(feature = "blitz-native")]
+use lenscore::SurfaceKind;
 
 #[cfg(feature = "blitz-native")]
 use crate::blitz::{extract_target_descriptor, hit_ignoring_overlay, resolve_node_viewport_rect};
 #[cfg(feature = "hub-client")]
 use crate::hub_sync::HubInboundEvent;
+#[cfg(feature = "blitz-native")]
+use crate::inlay::{
+    LENS_INLAY_SLOT_ATTR, LensInlayDelegate, LensInlayRegistry, ResolvedInlayTarget,
+};
 
 /// Default vertical gap between the target element and the inline popover.
 pub const POPOVER_TARGET_GAP_PX: f32 = 8.0;
@@ -219,13 +229,33 @@ impl LensController {
         x: f32,
         y: f32,
     ) -> bool {
+        self.on_hover_point_with_inlays(doc, overlay_root_id, surface_id, x, y, None)
+    }
+
+    /// Handles pointer hover at logical viewport coordinates `(x, y)`, delegating hits
+    /// inside registered inlay slots to their [`LensInlayDelegate`].
+    ///
+    /// Performs overlay-free hit-testing via [`hit_ignoring_overlay`], then uses an
+    /// immutable `&BaseDocument` reference when resolving inlay delegates.
+    #[cfg(feature = "blitz-native")]
+    pub fn on_hover_point_with_inlays(
+        &mut self,
+        doc: &mut BaseDocument,
+        overlay_root_id: Option<NodeId>,
+        surface_id: &str,
+        x: f32,
+        y: f32,
+        inlays: Option<&LensInlayRegistry>,
+    ) -> bool {
         let Some(hit_id) = hit_ignoring_overlay(doc, overlay_root_id, x, y) else {
             self.hover_target = None;
             self.hover_bounds.clear();
             return false;
         };
 
-        let Some(desc) = extract_target_descriptor(doc, surface_id, hit_id) else {
+        let Some(desc) =
+            resolve_hit_target_descriptor(&*doc, surface_id, hit_id, x, y, inlays)
+        else {
             self.hover_target = None;
             self.hover_bounds.clear();
             return false;
@@ -251,8 +281,25 @@ impl LensController {
         x: f32,
         y: f32,
     ) -> Option<TargetDescriptor> {
+        self.on_click_point_with_inlays(doc, overlay_root_id, surface_id, capture_dir, x, y, None)
+    }
+
+    /// Handles pointer click at logical viewport coordinates `(x, y)`, delegating hits
+    /// inside registered inlay slots to their [`LensInlayDelegate`].
+    #[cfg(feature = "blitz-native")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_click_point_with_inlays(
+        &mut self,
+        doc: &mut BaseDocument,
+        overlay_root_id: Option<NodeId>,
+        surface_id: &str,
+        capture_dir: Option<&Path>,
+        x: f32,
+        y: f32,
+        inlays: Option<&LensInlayRegistry>,
+    ) -> Option<TargetDescriptor> {
         let hit_id = hit_ignoring_overlay(doc, overlay_root_id, x, y)?;
-        let desc = extract_target_descriptor(doc, surface_id, hit_id)?;
+        let desc = resolve_hit_target_descriptor(&*doc, surface_id, hit_id, x, y, inlays)?;
 
         #[cfg(feature = "blitz-capture")]
         {
@@ -301,56 +348,117 @@ impl LensController {
     /// - Steps `hover_bounds.step(dt_ms)` and returns `needs_redraw = step.animating`.
     #[cfg(feature = "blitz-native")]
     pub fn tick_frame(&mut self, doc: &BaseDocument, dt_ms: f32) -> bool {
+        self.tick_frame_with_inlays(doc, dt_ms, None)
+    }
+
+    /// Advances one frame (`dt_ms` milliseconds), resolving inlay targets across
+    /// `hover_target`, `selected_target`, and `pins` via [`LensInlayRegistry`].
+    #[cfg(feature = "blitz-native")]
+    pub fn tick_frame_with_inlays(
+        &mut self,
+        doc: &BaseDocument,
+        dt_ms: f32,
+        inlays: Option<&LensInlayRegistry>,
+    ) -> bool {
         // 1. Re-validate hovered target.
         if let Some(target) = self.hover_target.as_mut() {
-            let node_id = NodeId::from_u64(target.node_id);
-            if node_matches_target(doc, node_id, target)
-                && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
-            {
-                if live_rect != target.bounds {
-                    target.bounds = live_rect;
-                    self.hover_bounds.set_target(live_rect, target.border_radii);
+            if target.inlay_slot_id.is_some() {
+                if let Some(resolved) = resolve_inlay_target_in_viewport(doc, target, inlays) {
+                    if let Some(new_id) = resolved.rematched_node_id {
+                        target.node_id = new_id;
+                    }
+                    if resolved.bounds != target.bounds
+                        || resolved.border_radii != target.border_radii
+                    {
+                        target.bounds = resolved.bounds;
+                        target.border_radii = resolved.border_radii;
+                        self.hover_bounds
+                            .set_target(resolved.bounds, resolved.border_radii);
+                    }
+                } else {
+                    self.hover_target = None;
+                    self.hover_bounds.clear();
                 }
             } else {
-                self.hover_target = None;
-                self.hover_bounds.clear();
+                let node_id = NodeId::from_u64(target.node_id);
+                if node_matches_target(doc, node_id, target)
+                    && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
+                {
+                    if live_rect != target.bounds {
+                        target.bounds = live_rect;
+                        self.hover_bounds.set_target(live_rect, target.border_radii);
+                    }
+                } else {
+                    self.hover_target = None;
+                    self.hover_bounds.clear();
+                }
             }
         }
 
-        // 2. Re-validate selected target (attempting dom_id re-link if unmounted).
+        // 2. Re-validate selected target (attempting inlay resolution or dom_id re-link).
         if let Some(target) = self.selected_target.as_mut() {
-            let node_id = NodeId::from_u64(target.node_id);
-            if node_matches_target(doc, node_id, target)
-                && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
-            {
-                target.bounds = live_rect;
-            } else if let Some((rematched_id, live_rect)) = rematch_target_by_dom_id(doc, target) {
-                target.node_id = rematched_id.as_u64();
-                target.bounds = live_rect;
+            if target.inlay_slot_id.is_some() {
+                if let Some(resolved) = resolve_inlay_target_in_viewport(doc, target, inlays) {
+                    if let Some(new_id) = resolved.rematched_node_id {
+                        target.node_id = new_id;
+                    }
+                    target.bounds = resolved.bounds;
+                    target.border_radii = resolved.border_radii;
+                } else {
+                    self.selected_target = None;
+                    self.popover_open = false;
+                    self.draft_screenshot_path = None;
+                }
             } else {
-                self.selected_target = None;
-                self.popover_open = false;
-                self.draft_screenshot_path = None;
+                let node_id = NodeId::from_u64(target.node_id);
+                if node_matches_target(doc, node_id, target)
+                    && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
+                {
+                    target.bounds = live_rect;
+                } else if let Some((rematched_id, live_rect)) = rematch_target_by_dom_id(doc, target)
+                {
+                    target.node_id = rematched_id.as_u64();
+                    target.bounds = live_rect;
+                } else {
+                    self.selected_target = None;
+                    self.popover_open = false;
+                    self.draft_screenshot_path = None;
+                }
             }
         }
 
         // 3. Re-validate pinned annotations (never panicking on stale/unmounted nodes).
         for pin in &mut self.pins {
             let target = &mut pin.annotation.target;
-            let node_id = NodeId::from_u64(target.node_id);
-            if node_matches_target(doc, node_id, target)
-                && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
-            {
-                target.bounds = live_rect;
-                pin.rect = live_rect;
-                pin.orphaned = false;
-            } else if let Some((rematched_id, live_rect)) = rematch_target_by_dom_id(doc, target) {
-                target.node_id = rematched_id.as_u64();
-                target.bounds = live_rect;
-                pin.rect = live_rect;
-                pin.orphaned = false;
+            if target.inlay_slot_id.is_some() {
+                if let Some(resolved) = resolve_inlay_target_in_viewport(doc, target, inlays) {
+                    if let Some(new_id) = resolved.rematched_node_id {
+                        target.node_id = new_id;
+                    }
+                    target.bounds = resolved.bounds;
+                    target.border_radii = resolved.border_radii;
+                    pin.rect = resolved.bounds;
+                    pin.orphaned = false;
+                } else {
+                    pin.orphaned = true;
+                }
             } else {
-                pin.orphaned = true;
+                let node_id = NodeId::from_u64(target.node_id);
+                if node_matches_target(doc, node_id, target)
+                    && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
+                {
+                    target.bounds = live_rect;
+                    pin.rect = live_rect;
+                    pin.orphaned = false;
+                } else if let Some((rematched_id, live_rect)) = rematch_target_by_dom_id(doc, target)
+                {
+                    target.node_id = rematched_id.as_u64();
+                    target.bounds = live_rect;
+                    pin.rect = live_rect;
+                    pin.orphaned = false;
+                } else {
+                    pin.orphaned = true;
+                }
             }
         }
 
@@ -607,4 +715,136 @@ fn rematch_target_by_dom_id(
     }
     let rect = resolve_node_viewport_rect(doc, candidate)?;
     Some((candidate, rect))
+}
+
+#[cfg(feature = "blitz-native")]
+#[inline]
+fn offset_rect(rect: Rect, dx: f32, dy: f32) -> Rect {
+    Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height)
+}
+
+#[cfg(feature = "blitz-native")]
+fn node_inlay_slot_attr(doc: &BaseDocument, node_id: NodeId) -> Option<&str> {
+    let node = doc.get_node(node_id)?;
+    let attrs = node.attrs()?;
+    attrs
+        .iter()
+        .find(|attr| &*attr.name.local == LENS_INLAY_SLOT_ATTR)
+        .map(|attr| attr.value.trim())
+        .filter(|val| !val.is_empty())
+}
+
+#[cfg(feature = "blitz-native")]
+fn node_dom_id(doc: &BaseDocument, node_id: NodeId) -> Option<&str> {
+    let node = doc.get_node(node_id)?;
+    let el = node.element_data()?;
+    el.id.as_deref().map(str::trim).filter(|val| !val.is_empty())
+}
+
+#[cfg(feature = "blitz-native")]
+fn find_inlay_delegate_for_node(
+    doc: &BaseDocument,
+    hit_id: NodeId,
+    inlays: &LensInlayRegistry,
+) -> Option<(NodeId, String, Rc<dyn LensInlayDelegate>)> {
+    if inlays.is_empty() {
+        return None;
+    }
+
+    let mut current = Some(hit_id);
+    while let Some(node_id) = current {
+        if let Some(slot_id) = node_inlay_slot_attr(doc, node_id)
+            && let Some(delegate) = inlays.get(slot_id)
+        {
+            return Some((node_id, slot_id.to_string(), delegate));
+        }
+        if let Some(dom_id) = node_dom_id(doc, node_id)
+            && let Some(delegate) = inlays.get(dom_id)
+        {
+            return Some((node_id, dom_id.to_string(), delegate));
+        }
+        current = doc.get_node(node_id).and_then(|node| node.parent);
+    }
+
+    None
+}
+
+#[cfg(feature = "blitz-native")]
+fn resolve_hit_target_descriptor(
+    doc: &BaseDocument,
+    surface_id: &str,
+    hit_id: NodeId,
+    x: f32,
+    y: f32,
+    inlays: Option<&LensInlayRegistry>,
+) -> Option<TargetDescriptor> {
+    if let Some(registry) = inlays
+        && let Some((slot_node_id, slot_id, delegate)) =
+            find_inlay_delegate_for_node(doc, hit_id, registry)
+    {
+        if let Some(slot_rect) = resolve_node_viewport_rect(doc, slot_node_id) {
+            let local_x = x - slot_rect.x;
+            let local_y = y - slot_rect.y;
+            if let Some(mut desc) = delegate.hit_test_inlay(local_x, local_y) {
+                desc.bounds = offset_rect(desc.bounds, slot_rect.x, slot_rect.y);
+                if desc.bounds.is_valid() {
+                    if desc.surface_id.is_empty() {
+                        desc.surface_id = surface_id.to_string();
+                    }
+                    desc.surface_kind = SurfaceKind::GraphicsUiInlay;
+                    desc.inlay_slot_id = Some(slot_id);
+                    return Some(desc);
+                }
+            }
+        }
+        return extract_target_descriptor(doc, surface_id, slot_node_id)
+            .or_else(|| extract_target_descriptor(doc, surface_id, hit_id));
+    }
+
+    extract_target_descriptor(doc, surface_id, hit_id)
+}
+
+#[cfg(feature = "blitz-native")]
+fn find_inlay_slot_node(doc: &BaseDocument, slot_id: &str) -> Option<NodeId> {
+    if slot_id.is_empty() {
+        return None;
+    }
+
+    // Fast path: check `id == slot_id` when it also carries matching `data-lens-inlay-slot`.
+    let by_id_fallback = doc
+        .get_element_by_id(slot_id)
+        .filter(|&id| is_node_connected(doc, id));
+    if let Some(id) = by_id_fallback
+        && node_inlay_slot_attr(doc, id) == Some(slot_id)
+    {
+        return Some(id);
+    }
+
+    // Prefer an explicit `data-lens-inlay-slot == slot_id` attribute over `id` fallback.
+    if let Some(id) =
+        TreeTraverser::new(doc).find(|&id| node_inlay_slot_attr(doc, id) == Some(slot_id))
+    {
+        return Some(id);
+    }
+
+    by_id_fallback
+}
+
+#[cfg(feature = "blitz-native")]
+fn resolve_inlay_target_in_viewport(
+    doc: &BaseDocument,
+    target: &TargetDescriptor,
+    inlays: Option<&LensInlayRegistry>,
+) -> Option<ResolvedInlayTarget> {
+    let slot_id = target.inlay_slot_id.as_deref()?;
+    let registry = inlays?;
+    let delegate = registry.get(slot_id)?;
+    let slot_node_id = find_inlay_slot_node(doc, slot_id)?;
+    let slot_rect = resolve_node_viewport_rect(doc, slot_node_id)?;
+    let mut resolved = delegate.resolve_inlay_target(target)?;
+    resolved.bounds = offset_rect(resolved.bounds, slot_rect.x, slot_rect.y);
+    if !resolved.bounds.is_valid() {
+        return None;
+    }
+    Some(resolved)
 }
