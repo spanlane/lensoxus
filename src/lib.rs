@@ -22,6 +22,8 @@ pub use controller::{
 };
 #[cfg(any(feature = "blitz-native", feature = "web-dom"))]
 pub use host::LensHost;
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
+pub use host::NativeEscapeDedup;
 pub use host_overlay::{
     LENS_OVERLAY_ATTR, LENS_OVERLAY_ROOT_VALUE, LENS_OVERLAY_Z_INDEX, LensHostConfig,
     OverlaySnapshot, format_target_badge, highlight_box_style, overlay_root_style,

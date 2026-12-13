@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use blitz_dom::{BaseDocument, Document, DocumentConfig, NodeId};
 use blitz_traits::events::{
-    BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, Point, PointerCoords,
-    PointerDetails, UiEvent, UiEventData,
+    BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, KeyState, MouseEventButton, MouseEventButtons,
+    Point, PointerCoords, PointerDetails, UiEvent, UiEventData,
 };
+use dioxus::html::input_data::keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use dioxus::prelude::*;
 use dioxus_native_dom::DioxusDocument;
@@ -18,7 +19,7 @@ use lensoxus::blitz::{
 };
 use lensoxus::{
     HubCommand, HubSyncConfig, HubSyncWorker, LensController, LensHost, LensHostConfig,
-    compute_popover_position,
+    NativeEscapeDedup, compute_popover_position,
 };
 
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -760,4 +761,133 @@ fn lenshost_component_mounts_in_headless_dioxus_document() {
             "picker shield must NOT be mounted when initial_picker_active is false"
         );
     }
+}
+
+fn escape_keydown_event() -> UiEvent {
+    UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
+        key: Key::Named(NamedKey::Escape),
+        code: Code::Escape,
+        modifiers: Modifiers::empty(),
+        location: Location::Standard,
+        is_auto_repeating: false,
+        is_composing: false,
+        state: KeyState::Pressed,
+        text: None,
+    }))
+}
+
+#[test]
+fn synthetic_dom_escape_closes_popover_then_exits_picker_without_double_close() {
+    // Part A: Real headless DioxusDocument mounting <LensHost> — synthetic DOM Escape events
+    // (as dispatched by `blitz-host key Escape` without a physical winit KeyboardInput) must
+    // close the popover on the first Escape and exit picker mode on the second Escape.
+    let mut doc = DioxusDocument::new(
+        VirtualDom::new_with_props(
+            mount_host_app,
+            MountHostProps {
+                initial_picker_active: true,
+            },
+        ),
+        test_doc_config(640, 480),
+    );
+    doc.initial_build();
+    doc.inner_mut().resolve_at_time_origin();
+
+    // 1. Click #app-child through the mounted picker shield to open the annotation popover.
+    let child_rect = {
+        let base = doc.inner();
+        let child_id = base
+            .get_element_by_id("app-child")
+            .expect("#app-child must exist");
+        resolve_node_viewport_rect(&base, child_id).expect("#app-child must have valid bounds")
+    };
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(pointer_event(
+        child_rect.x + child_rect.width * 0.5,
+        child_rect.y + child_rect.height * 0.5,
+        MouseEventButton::Main,
+        MouseEventButtons::Primary,
+    ))));
+    doc.poll(None);
+    doc.inner_mut().resolve_at_time_origin();
+
+    let comment_input_id = {
+        let base = doc.inner();
+        assert!(
+            find_by_overlay_role(&base, "popover").is_some(),
+            "clicking target with picker active must open [data-lens-overlay=\"popover\"]"
+        );
+        assert!(
+            find_by_overlay_role(&base, "shield").is_some(),
+            "picker shield must remain mounted while popover is open"
+        );
+        find_by_overlay_role(&base, "comment-input")
+            .expect("[data-lens-overlay=\"comment-input\"] must exist inside open popover")
+    };
+
+    // 2. First synthetic DOM Escape (dispatched to focused comment-input) closes popover ONLY.
+    doc.inner_mut().set_focus_to(comment_input_id);
+    doc.handle_ui_event(escape_keydown_event());
+    doc.poll(None);
+    doc.inner_mut().resolve_at_time_origin();
+
+    let shield_id = {
+        let base = doc.inner();
+        assert!(
+            find_by_overlay_role(&base, "popover").is_none(),
+            "first synthetic DOM Escape must close the open popover"
+        );
+        find_by_overlay_role(&base, "shield")
+            .expect("first synthetic DOM Escape must NOT exit picker mode when popover was open")
+    };
+
+    // 3. Second synthetic DOM Escape (dispatched to focused picker shield) exits picker mode.
+    doc.inner_mut().set_focus_to(shield_id);
+    doc.handle_ui_event(escape_keydown_event());
+    doc.poll(None);
+    doc.inner_mut().resolve_at_time_origin();
+
+    {
+        let base = doc.inner();
+        assert!(
+            find_by_overlay_role(&base, "popover").is_none(),
+            "popover must remain closed after second Escape"
+        );
+        assert!(
+            find_by_overlay_role(&base, "shield").is_none(),
+            "second synthetic DOM Escape must exit picker mode and unmount shield"
+        );
+    }
+
+    // Part B: Physical winit WindowEvent::KeyboardInput(Escape) followed immediately by its
+    // paired Blitz DOM keydown(Escape) reflection must close ONLY one level (zero double-close).
+    let dedup = NativeEscapeDedup::new();
+    let mut ctrl = LensController::new(true);
+    ctrl.set_picker_active(true);
+    ctrl.popover_open = true;
+
+    let t0 = Instant::now();
+    let (winit_handled, picker_after_winit, picker_changed_winit) =
+        dedup.handle_winit_escape(&mut ctrl, t0);
+    assert!(winit_handled, "physical winit Escape must close popover");
+    assert!(!ctrl.popover_open, "popover must be closed");
+    assert!(
+        picker_after_winit && !picker_changed_winit && ctrl.picker_active,
+        "physical winit Escape must leave picker active after closing popover"
+    );
+
+    // Paired DOM keydown arriving 2ms later MUST be suppressed (no double-close of picker).
+    let (paired_dom_handled, picker_after_paired, picker_changed_paired) =
+        dedup.handle_dom_escape(&mut ctrl, t0 + Duration::from_millis(2));
+    assert!(
+        !paired_dom_handled && picker_after_paired && !picker_changed_paired && ctrl.picker_active,
+        "paired DOM Escape after physical winit Escape must NOT double-close picker mode"
+    );
+
+    // A subsequent independent synthetic DOM Escape cleanly exits picker mode.
+    let (next_dom_handled, picker_after_next, picker_changed_next) =
+        dedup.handle_dom_escape(&mut ctrl, t0 + Duration::from_millis(10));
+    assert!(
+        next_dom_handled && !picker_after_next && picker_changed_next && !ctrl.picker_active,
+        "subsequent synthetic DOM Escape must exit picker mode"
+    );
 }

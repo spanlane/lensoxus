@@ -9,7 +9,7 @@ use std::rc::Rc;
 #[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use std::sync::Arc;
 #[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use dioxus_native::winit::event::{ElementState, WindowEvent};
@@ -61,6 +61,70 @@ fn read_viewport_size(
     fallback
 }
 
+/// Window within which a DOM `keydown(Escape)` event following a physical winit
+/// `WindowEvent::KeyboardInput(Escape)` is treated as the paired synthetic reflection
+/// of the same key press and suppressed to prevent double-closing two overlay levels.
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
+const WINIT_DOM_ESCAPE_DEDUP_WINDOW: Duration = Duration::from_millis(50);
+
+/// Coordinates `Escape` handling between physical winit `WindowEvent::KeyboardInput`
+/// and DOM `onkeydown` (such as synthetic `blitz-host key Escape` events) so both
+/// close one overlay level cleanly without double-closing on physical presses.
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
+#[derive(Debug, Default)]
+pub struct NativeEscapeDedup {
+    last_winit_escape: Cell<Option<Instant>>,
+}
+
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
+impl NativeEscapeDedup {
+    pub const fn new() -> Self {
+        Self {
+            last_winit_escape: Cell::new(None),
+        }
+    }
+
+    /// Handles a physical winit `Escape` press, recording a short dedup stamp so the
+    /// immediately following Blitz DOM `keydown` reflection does not close a second level.
+    pub fn handle_winit_escape(
+        &self,
+        controller: &mut LensController,
+        now: Instant,
+    ) -> (bool, bool, bool) {
+        let was_picking = controller.picker_active;
+        let handled = controller.handle_escape();
+        if handled {
+            self.last_winit_escape.set(Some(now));
+        }
+        (
+            handled,
+            controller.picker_active,
+            was_picking != controller.picker_active,
+        )
+    }
+
+    /// Handles a DOM `keydown(Escape)` event, suppressing it once if it falls within
+    /// [`WINIT_DOM_ESCAPE_DEDUP_WINDOW`] of a physical winit `Escape` that was just handled.
+    pub fn handle_dom_escape(
+        &self,
+        controller: &mut LensController,
+        now: Instant,
+    ) -> (bool, bool, bool) {
+        if let Some(prev) = self.last_winit_escape.take()
+            && now.saturating_duration_since(prev) < WINIT_DOM_ESCAPE_DEDUP_WINDOW
+        {
+            return (false, controller.picker_active, false);
+        }
+        let was_picking = controller.picker_active;
+        let handled = controller.handle_escape();
+        (
+            handled,
+            controller.picker_active,
+            was_picking != controller.picker_active,
+        )
+    }
+}
+
 #[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 #[derive(Clone)]
 struct SharedHostRuntime {
@@ -69,6 +133,7 @@ struct SharedHostRuntime {
     host_handle: Rc<RefCell<Option<dioxus_native::NodeHandle>>>,
     overlay_root_handle: Rc<RefCell<Option<dioxus_native::NodeHandle>>>,
     last_viewport: Rc<Cell<(f32, f32)>>,
+    escape_dedup: Rc<NativeEscapeDedup>,
     #[cfg(feature = "hub-client")]
     hub_worker: Rc<RefCell<Option<HubSyncWorker>>>,
     rev: Signal<u64>,
@@ -132,9 +197,9 @@ fn LensNativeWindowBridge(runtime: SharedHostRuntime) -> Element {
             } else if is_escape {
                 let (handled, _picker_after, _picker_changed) = {
                     let mut ctrl = rt_for_event.controller.borrow_mut();
-                    let was_picking = ctrl.picker_active;
-                    let handled = ctrl.handle_escape();
-                    (handled, ctrl.picker_active, was_picking != ctrl.picker_active)
+                    rt_for_event
+                        .escape_dedup
+                        .handle_winit_escape(&mut ctrl, Instant::now())
                 };
                 if handled {
                     #[cfg(feature = "hub-client")]
@@ -303,12 +368,15 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
         });
     }
 
+    let escape_dedup = use_hook(|| Rc::new(NativeEscapeDedup::new()));
+
     let runtime = SharedHostRuntime {
         controller: controller.clone(),
         inlay_registry: inlay_registry.clone(),
         host_handle: host_handle.clone(),
         overlay_root_handle: overlay_root_handle.clone(),
         last_viewport: last_viewport.clone(),
+        escape_dedup,
         #[cfg(feature = "hub-client")]
         hub_worker: hub_worker.clone(),
         rev,
@@ -333,6 +401,7 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
     let surface_id_down = config.surface_id.clone();
     let capture_dir_down = config.capture_dir.clone();
 
+    let mut rt_keydown = runtime.clone();
     let mut rt_move = runtime.clone();
     let mut rt_down = runtime.clone();
     let mut rt_pin = runtime.clone();
@@ -342,6 +411,7 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
     let mut rt_input = runtime.clone();
     let mut rt_toggle = runtime.clone();
 
+    let win_keydown = maybe_window.clone();
     let win_move = maybe_window.clone();
     let win_down = maybe_window.clone();
 
@@ -352,6 +422,33 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
     rsx! {
         div {
             style: "display: contents;",
+            onkeydown: move |evt: Event<KeyboardData>| {
+                if evt.key()
+                    == dioxus::html::input_data::keyboard_types::Key::Named(
+                        dioxus::html::input_data::keyboard_types::NamedKey::Escape,
+                    )
+                    && !evt.is_auto_repeating()
+                {
+                    let (handled, _picker_after, _picker_changed) = {
+                        let mut ctrl = rt_keydown.controller.borrow_mut();
+                        rt_keydown
+                            .escape_dedup
+                            .handle_dom_escape(&mut ctrl, Instant::now())
+                    };
+                    if handled {
+                        evt.stop_propagation();
+                        evt.prevent_default();
+                        #[cfg(feature = "hub-client")]
+                        if _picker_changed {
+                            rt_keydown.send_hub(HubCommand::SetPickerMode(_picker_after));
+                        }
+                        rt_keydown.bump_rev();
+                        if let Some(win) = win_keydown.as_ref() {
+                            win.request_redraw();
+                        }
+                    }
+                }
+            },
             onmounted: move |evt: Event<MountedData>| {
                 if let Some(handle) = evt.downcast::<dioxus_native::NodeHandle>() {
                     if let Some(doc) = handle.try_doc() {
@@ -383,7 +480,8 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
                 if picker_active {
                     div {
                         "data-lens-overlay": "shield",
-                        style: "position: absolute; inset: 0; z-index: 1; pointer-events: auto; background: transparent; cursor: crosshair;",
+                        tabindex: -1,
+                        style: "position: absolute; inset: 0; z-index: 1; pointer-events: auto; background: transparent; cursor: crosshair; outline: none;",
                         onpointermove: move |evt: Event<PointerData>| {
                             let coords = evt.client_coordinates();
                             let x = coords.x as f32;
