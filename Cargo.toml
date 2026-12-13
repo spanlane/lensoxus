@@ -30,7 +30,7 @@ debug = "line-tables-only"
 
 [package]
 name = "lensoxus"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Interactive visual UI inspector overlay, Dual-Lane inlay registry, and Blitz Native host adapter for Dioxus applications."
