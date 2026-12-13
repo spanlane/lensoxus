@@ -1,5 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "blitz-native")]
 use std::path::Path;
@@ -12,7 +15,7 @@ use blitz_dom::traversal::TreeTraverser;
 use blitz_dom::{BaseDocument, NodeId};
 use lenscore::{
     AnimatedBounds, AnimatedBoundsConfig, Annotation, AnnotationIntent, AnnotationSeverity,
-    AnnotationStatus, LensError, LensEvent, Rect, TargetDescriptor,
+    AnnotationStatus, BorderRadii, LensError, LensEvent, Rect, TargetDescriptor,
 };
 #[cfg(feature = "blitz-native")]
 use lenscore::SurfaceKind;
@@ -147,6 +150,21 @@ pub struct PinView {
     pub orphaned: bool,
 }
 
+/// Result of re-resolving a tracked [`TargetDescriptor`] against a live UI surface
+/// during [`LensController::tick_frame_with_resolver`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TargetResolution {
+    /// Target is mounted with valid viewport-space `bounds`, optional refreshed
+    /// `border_radii`, and optional `rematched_node_id` if re-linked after remount.
+    Resolved {
+        bounds: Rect,
+        border_radii: Option<BorderRadii>,
+        rematched_node_id: Option<u64>,
+    },
+    /// Target is detached, unmounted, or has no valid live layout box.
+    Detached,
+}
+
 /// Deterministic interaction and annotation state controller for `<LensHost>`.
 ///
 /// Designed to run identically in headless `DioxusDocument` tests and live `dioxus_native`
@@ -215,6 +233,164 @@ impl LensController {
         }
     }
 
+    /// Updates hovered target state directly from a pre-resolved [`TargetDescriptor`]
+    /// (renderer-agnostic, shared by Web DOM and Blitz Native hosts).
+    ///
+    /// Returns `true` if hover state or highlight animation state changed.
+    pub fn on_hover_target(&mut self, target: Option<TargetDescriptor>) -> bool {
+        let valid_target = target.filter(|desc| desc.bounds.is_valid());
+        let Some(desc) = valid_target else {
+            let prev_state = self.hover_bounds.state();
+            let changed = self.hover_target.is_some() || prev_state.visible || prev_state.animating;
+            self.hover_target = None;
+            self.hover_bounds.clear();
+            return changed;
+        };
+
+        let prev_state = self.hover_bounds.state();
+        let same_target = self.hover_target.as_ref() == Some(&desc);
+        self.hover_bounds.set_target(desc.bounds, desc.border_radii);
+        self.hover_target = Some(desc);
+        let next_state = self.hover_bounds.state();
+        !same_target || next_state != prev_state || next_state.animating
+    }
+
+    /// Pins a pre-resolved clicked [`TargetDescriptor`] and opens the inline annotation
+    /// popover (renderer-agnostic, shared by Web DOM and Blitz Native hosts).
+    ///
+    /// Returns `true` if the target was accepted (`target.bounds.is_valid()`).
+    pub fn on_click_target(
+        &mut self,
+        target: TargetDescriptor,
+        click_x: f32,
+        click_y: f32,
+        screenshot_path: Option<String>,
+        now_ms: u64,
+    ) -> bool {
+        let _ = now_ms;
+        if !target.bounds.is_valid() {
+            return false;
+        }
+
+        let rel_x = if target.bounds.width > 0.0 && click_x.is_finite() {
+            ((click_x - target.bounds.x) / target.bounds.width).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let rel_y = if target.bounds.height > 0.0 && click_y.is_finite() {
+            ((click_y - target.bounds.y) / target.bounds.height).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+
+        self.draft_screenshot_path = screenshot_path;
+        self.draft_pin_offset = [rel_x, rel_y];
+        self.hover_bounds.set_target(target.bounds, target.border_radii);
+        self.hover_target = Some(target.clone());
+        self.selected_target = Some(target);
+        self.popover_open = true;
+        self.active_pin_id = None;
+        true
+    }
+
+    /// Advances one frame (`dt_ms` milliseconds) across all 3 tracked target buckets
+    /// (`hover_target`, `selected_target`, and `pins`) using a renderer-agnostic
+    /// `resolve_target` callback, then steps `hover_bounds`.
+    ///
+    /// - `hover_target`: refreshes bounds/radii/node_id or clears hover if `Detached`.
+    /// - `selected_target`: refreshes bounds/radii/node_id or closes popover if `Detached`.
+    /// - `pins`: refreshes bounds/radii/node_id (`orphaned = false`) or marks `orphaned = true`
+    ///   while retaining last known `rect` and `TargetDescriptor`.
+    ///
+    /// Returns `true` if `hover_bounds` is still animating and another frame is needed.
+    pub fn tick_frame_with_resolver<F>(&mut self, dt_ms: f64, mut resolve_target: F) -> bool
+    where
+        F: FnMut(&TargetDescriptor) -> TargetResolution,
+    {
+        // 1. Re-validate hovered target.
+        if let Some(target) = self.hover_target.as_mut() {
+            match resolve_target(target) {
+                TargetResolution::Resolved {
+                    bounds,
+                    border_radii,
+                    rematched_node_id,
+                } if bounds.is_valid() => {
+                    if let Some(new_id) = rematched_node_id {
+                        target.node_id = new_id;
+                    }
+                    let new_radii = border_radii.unwrap_or(target.border_radii);
+                    if bounds != target.bounds || new_radii != target.border_radii {
+                        target.bounds = bounds;
+                        target.border_radii = new_radii;
+                        self.hover_bounds.set_target(bounds, new_radii);
+                    }
+                }
+                _ => {
+                    self.hover_target = None;
+                    self.hover_bounds.clear();
+                }
+            }
+        }
+
+        // 2. Re-validate selected target.
+        if let Some(target) = self.selected_target.as_mut() {
+            match resolve_target(target) {
+                TargetResolution::Resolved {
+                    bounds,
+                    border_radii,
+                    rematched_node_id,
+                } if bounds.is_valid() => {
+                    if let Some(new_id) = rematched_node_id {
+                        target.node_id = new_id;
+                    }
+                    target.bounds = bounds;
+                    if let Some(radii) = border_radii {
+                        target.border_radii = radii;
+                    }
+                }
+                _ => {
+                    self.selected_target = None;
+                    self.popover_open = false;
+                    self.draft_screenshot_path = None;
+                }
+            }
+        }
+
+        // 3. Re-validate pinned annotations (never panicking on stale/unmounted nodes).
+        for pin in &mut self.pins {
+            let target = &mut pin.annotation.target;
+            match resolve_target(target) {
+                TargetResolution::Resolved {
+                    bounds,
+                    border_radii,
+                    rematched_node_id,
+                } if bounds.is_valid() => {
+                    if let Some(new_id) = rematched_node_id {
+                        target.node_id = new_id;
+                    }
+                    target.bounds = bounds;
+                    if let Some(radii) = border_radii {
+                        target.border_radii = radii;
+                    }
+                    pin.rect = bounds;
+                    pin.orphaned = false;
+                }
+                _ => {
+                    pin.orphaned = true;
+                }
+            }
+        }
+
+        // 4. Advance animated hover highlight bounds.
+        let dt_f32 = if dt_ms.is_finite() && dt_ms > 0.0 {
+            dt_ms as f32
+        } else {
+            0.0
+        };
+        let outcome = self.hover_bounds.step(dt_f32);
+        outcome.animating
+    }
+
     /// Handles pointer hover at logical viewport coordinates `(x, y)`.
     ///
     /// Performs overlay-free hit-testing via [`hit_ignoring_overlay`], extracts a
@@ -247,22 +423,10 @@ impl LensController {
         y: f32,
         inlays: Option<&LensInlayRegistry>,
     ) -> bool {
-        let Some(hit_id) = hit_ignoring_overlay(doc, overlay_root_id, x, y) else {
-            self.hover_target = None;
-            self.hover_bounds.clear();
-            return false;
-        };
+        let desc = hit_ignoring_overlay(doc, overlay_root_id, x, y)
+            .and_then(|hit_id| resolve_hit_target_descriptor(&*doc, surface_id, hit_id, x, y, inlays));
 
-        let Some(desc) =
-            resolve_hit_target_descriptor(&*doc, surface_id, hit_id, x, y, inlays)
-        else {
-            self.hover_target = None;
-            self.hover_bounds.clear();
-            return false;
-        };
-
-        self.hover_bounds.set_target(desc.bounds, desc.border_radii);
-        self.hover_target = Some(desc);
+        let _ = self.on_hover_target(desc);
         self.hover_bounds.state().animating
     }
 
@@ -302,40 +466,24 @@ impl LensController {
         let desc = resolve_hit_target_descriptor(&*doc, surface_id, hit_id, x, y, inlays)?;
 
         #[cfg(feature = "blitz-capture")]
-        {
-            self.draft_screenshot_path = capture_dir.and_then(|dir| {
-                let seq = LOCAL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-                let out_path = dir.join(format!("lens-target-{}-{seq}.png", hit_id.as_u64()));
-                crate::blitz::capture_target_png_to_file(doc, overlay_root_id, Some(hit_id), out_path)
-                    .ok()
-                    .map(|artifact| artifact.file_path)
-            });
-        }
+        let screenshot_path = capture_dir.and_then(|dir| {
+            let seq = LOCAL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let out_path = dir.join(format!("lens-target-{}-{seq}.png", hit_id.as_u64()));
+            crate::blitz::capture_target_png_to_file(doc, overlay_root_id, Some(hit_id), out_path)
+                .ok()
+                .map(|artifact| artifact.file_path)
+        });
         #[cfg(not(feature = "blitz-capture"))]
-        {
+        let screenshot_path = {
             let _ = capture_dir;
-            self.draft_screenshot_path = None;
+            None
+        };
+
+        if self.on_click_target(desc.clone(), x, y, screenshot_path, current_time_ms()) {
+            Some(desc)
+        } else {
+            None
         }
-
-        let rel_x = if desc.bounds.width > 0.0 {
-            ((x - desc.bounds.x) / desc.bounds.width).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        let rel_y = if desc.bounds.height > 0.0 {
-            ((y - desc.bounds.y) / desc.bounds.height).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-
-        self.draft_pin_offset = [rel_x, rel_y];
-        self.hover_bounds.set_target(desc.bounds, desc.border_radii);
-        self.hover_target = Some(desc.clone());
-        self.selected_target = Some(desc.clone());
-        self.popover_open = true;
-        self.active_pin_id = None;
-
-        Some(desc)
     }
 
     /// Advances one frame (`dt_ms` milliseconds):
@@ -360,111 +508,40 @@ impl LensController {
         dt_ms: f32,
         inlays: Option<&LensInlayRegistry>,
     ) -> bool {
-        // 1. Re-validate hovered target.
-        if let Some(target) = self.hover_target.as_mut() {
+        self.tick_frame_with_resolver(f64::from(dt_ms), |target| {
             if target.inlay_slot_id.is_some() {
                 if let Some(resolved) = resolve_inlay_target_in_viewport(doc, target, inlays) {
-                    if let Some(new_id) = resolved.rematched_node_id {
-                        target.node_id = new_id;
-                    }
-                    if resolved.bounds != target.bounds
-                        || resolved.border_radii != target.border_radii
-                    {
-                        target.bounds = resolved.bounds;
-                        target.border_radii = resolved.border_radii;
-                        self.hover_bounds
-                            .set_target(resolved.bounds, resolved.border_radii);
+                    TargetResolution::Resolved {
+                        bounds: resolved.bounds,
+                        border_radii: Some(resolved.border_radii),
+                        rematched_node_id: resolved.rematched_node_id,
                     }
                 } else {
-                    self.hover_target = None;
-                    self.hover_bounds.clear();
+                    TargetResolution::Detached
                 }
             } else {
                 let node_id = NodeId::from_u64(target.node_id);
                 if node_matches_target(doc, node_id, target)
                     && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
                 {
-                    if live_rect != target.bounds {
-                        target.bounds = live_rect;
-                        self.hover_bounds.set_target(live_rect, target.border_radii);
+                    TargetResolution::Resolved {
+                        bounds: live_rect,
+                        border_radii: None,
+                        rematched_node_id: None,
+                    }
+                } else if let Some((rematched_id, live_rect)) =
+                    rematch_target_by_dom_id(doc, target)
+                {
+                    TargetResolution::Resolved {
+                        bounds: live_rect,
+                        border_radii: None,
+                        rematched_node_id: Some(rematched_id.as_u64()),
                     }
                 } else {
-                    self.hover_target = None;
-                    self.hover_bounds.clear();
+                    TargetResolution::Detached
                 }
             }
-        }
-
-        // 2. Re-validate selected target (attempting inlay resolution or dom_id re-link).
-        if let Some(target) = self.selected_target.as_mut() {
-            if target.inlay_slot_id.is_some() {
-                if let Some(resolved) = resolve_inlay_target_in_viewport(doc, target, inlays) {
-                    if let Some(new_id) = resolved.rematched_node_id {
-                        target.node_id = new_id;
-                    }
-                    target.bounds = resolved.bounds;
-                    target.border_radii = resolved.border_radii;
-                } else {
-                    self.selected_target = None;
-                    self.popover_open = false;
-                    self.draft_screenshot_path = None;
-                }
-            } else {
-                let node_id = NodeId::from_u64(target.node_id);
-                if node_matches_target(doc, node_id, target)
-                    && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
-                {
-                    target.bounds = live_rect;
-                } else if let Some((rematched_id, live_rect)) = rematch_target_by_dom_id(doc, target)
-                {
-                    target.node_id = rematched_id.as_u64();
-                    target.bounds = live_rect;
-                } else {
-                    self.selected_target = None;
-                    self.popover_open = false;
-                    self.draft_screenshot_path = None;
-                }
-            }
-        }
-
-        // 3. Re-validate pinned annotations (never panicking on stale/unmounted nodes).
-        for pin in &mut self.pins {
-            let target = &mut pin.annotation.target;
-            if target.inlay_slot_id.is_some() {
-                if let Some(resolved) = resolve_inlay_target_in_viewport(doc, target, inlays) {
-                    if let Some(new_id) = resolved.rematched_node_id {
-                        target.node_id = new_id;
-                    }
-                    target.bounds = resolved.bounds;
-                    target.border_radii = resolved.border_radii;
-                    pin.rect = resolved.bounds;
-                    pin.orphaned = false;
-                } else {
-                    pin.orphaned = true;
-                }
-            } else {
-                let node_id = NodeId::from_u64(target.node_id);
-                if node_matches_target(doc, node_id, target)
-                    && let Some(live_rect) = resolve_node_viewport_rect(doc, node_id)
-                {
-                    target.bounds = live_rect;
-                    pin.rect = live_rect;
-                    pin.orphaned = false;
-                } else if let Some((rematched_id, live_rect)) = rematch_target_by_dom_id(doc, target)
-                {
-                    target.node_id = rematched_id.as_u64();
-                    target.bounds = live_rect;
-                    pin.rect = live_rect;
-                    pin.orphaned = false;
-                } else {
-                    pin.orphaned = true;
-                }
-            }
-        }
-
-        // 4. Advance animated hover highlight bounds.
-        let outcome = self.hover_bounds.step(dt_ms);
-        outcome.animating
+        })
     }
 
     /// Validates the active draft comment and selected target, creates a local
@@ -657,11 +734,56 @@ impl LensController {
 }
 
 /// Returns current UTC timestamp in milliseconds.
+///
+/// Uses a 3-way target/feature dispatch so `wasm32-unknown-unknown` never panics
+/// on `std::time::SystemTime::now()` and compiles cleanly even with `--no-default-features`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn current_time_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis().min(u128::from(u64::MAX)) as u64)
         .unwrap_or(0)
+}
+
+/// Returns current UTC timestamp in milliseconds via `js_sys::Date::now()`.
+#[cfg(all(target_arch = "wasm32", feature = "web-dom"))]
+pub fn current_time_ms() -> u64 {
+    let now = js_sys::Date::now();
+    if now.is_finite() && now > 0.0 {
+        now as u64
+    } else {
+        0
+    }
+}
+
+/// Returns `0` on `wasm32` when `web-dom` is disabled (no JS clock available).
+#[cfg(all(target_arch = "wasm32", not(feature = "web-dom")))]
+pub fn current_time_ms() -> u64 {
+    0
+}
+
+/// Returns monotonic elapsed milliseconds for animation frame deltas (`dt_ms`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn monotonic_now_ms() -> f64 {
+    static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+    let start = MONOTONIC_EPOCH.get_or_init(Instant::now);
+    start.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Returns monotonic elapsed milliseconds via `window.performance().now()`.
+#[cfg(all(target_arch = "wasm32", feature = "web-dom"))]
+pub fn monotonic_now_ms() -> f64 {
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map(|p| p.now())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.0)
+}
+
+/// Returns `0.0` on `wasm32` when `web-dom` is disabled (no browser `Performance` clock).
+#[cfg(all(target_arch = "wasm32", not(feature = "web-dom")))]
+pub fn monotonic_now_ms() -> f64 {
+    0.0
 }
 
 #[cfg(feature = "blitz-native")]
@@ -847,4 +969,135 @@ fn resolve_inlay_target_in_viewport(
         return None;
     }
     Some(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use lenscore::SurfaceKind;
+
+    use super::*;
+
+    fn make_target(node_id: u64, dom_id: &str, bounds: Rect, radii: BorderRadii) -> TargetDescriptor {
+        TargetDescriptor {
+            surface_id: "web-main".to_string(),
+            surface_kind: SurfaceKind::WebDom,
+            node_id,
+            dom_id: Some(dom_id.to_string()),
+            tag: "button".to_string(),
+            role: Some("button".to_string()),
+            classes: vec!["btn".to_string()],
+            text_preview: Some("Click".to_string()),
+            selector: Some(format!("#{dom_id}")),
+            ancestor_path: vec!["main".to_string()],
+            bounds,
+            border_radii: radii,
+            inlay_slot_id: None,
+            source_location: None,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn fm_w3_1_host_clocks_return_valid_timestamps() {
+        let wall_ms = current_time_ms();
+        assert!(wall_ms > 0, "host current_time_ms must be > 0");
+
+        let mono_1 = monotonic_now_ms();
+        let mono_2 = monotonic_now_ms();
+        assert!(mono_1.is_finite() && mono_1 >= 0.0);
+        assert!(mono_2.is_finite() && mono_2 >= mono_1);
+    }
+
+    #[test]
+    fn renderer_agnostic_hover_click_and_tick_resolver_cover_all_three_buckets() {
+        let mut ctrl = LensController::new(false);
+        let rect_a = Rect::new(10.0, 20.0, 100.0, 40.0);
+        let rect_b = Rect::new(200.0, 120.0, 140.0, 48.0);
+        let target_a = make_target(1, "btn-a", rect_a, BorderRadii::uniform(4.0));
+        let target_b = make_target(2, "btn-b", rect_b, BorderRadii::uniform(8.0));
+
+        // 1. Initial hover snaps immediately and reports state change.
+        assert!(ctrl.on_hover_target(Some(target_a.clone())));
+        assert_eq!(ctrl.hover_target.as_ref(), Some(&target_a));
+        assert!(ctrl.hover_bounds.state().visible);
+        assert!(!ctrl.hover_bounds.state().animating);
+
+        // Hovering identical target again when not animating reports no change.
+        assert!(!ctrl.on_hover_target(Some(target_a.clone())));
+
+        // 2. Click target_a -> opens popover, sets pin offset, submits pin #0.
+        assert!(ctrl.on_click_target(target_a.clone(), 60.0, 40.0, None, 1_000));
+        assert!(ctrl.popover_open);
+        assert_eq!(ctrl.selected_target.as_ref(), Some(&target_a));
+        ctrl.draft_comment = "Fix spacing".to_string();
+        let ann = ctrl.submit_draft(1_000).expect("submit draft");
+        assert_eq!(ctrl.pins.len(), 1);
+        assert_eq!(ctrl.pins[0].annotation.id, ann.id);
+        assert!(!ctrl.popover_open);
+
+        // 3. Hover target_b and select it too so all 3 buckets are populated simultaneously.
+        assert!(ctrl.on_hover_target(Some(target_b.clone())));
+        assert!(ctrl.hover_bounds.state().animating);
+        assert!(ctrl.on_click_target(target_b.clone(), 270.0, 144.0, None, 1_100));
+
+        // 4. Tick with updated geometry + rematched node IDs across all 3 buckets.
+        let rect_a_moved = Rect::new(15.0, 25.0, 100.0, 40.0);
+        let rect_b_moved = Rect::new(210.0, 130.0, 140.0, 48.0);
+        let new_radii_b = BorderRadii::uniform(12.0);
+        let _animating = ctrl.tick_frame_with_resolver(16.67, |t| match t.dom_id.as_deref() {
+            Some("btn-a") => TargetResolution::Resolved {
+                bounds: rect_a_moved,
+                border_radii: None,
+                rematched_node_id: Some(101),
+            },
+            Some("btn-b") => TargetResolution::Resolved {
+                bounds: rect_b_moved,
+                border_radii: Some(new_radii_b),
+                rematched_node_id: Some(202),
+            },
+            _ => TargetResolution::Detached,
+        });
+
+        assert_eq!(ctrl.hover_target.as_ref().unwrap().node_id, 202);
+        assert_eq!(ctrl.hover_target.as_ref().unwrap().bounds, rect_b_moved);
+        assert_eq!(ctrl.hover_target.as_ref().unwrap().border_radii, new_radii_b);
+        assert_eq!(ctrl.selected_target.as_ref().unwrap().node_id, 202);
+        assert_eq!(ctrl.selected_target.as_ref().unwrap().bounds, rect_b_moved);
+        assert_eq!(ctrl.pins[0].annotation.target.node_id, 101);
+        assert_eq!(ctrl.pins[0].rect, rect_a_moved);
+        assert!(!ctrl.pins[0].orphaned);
+
+        // 5. Detach all targets -> hover clears, selected/popover close, pin degrades to orphaned retaining rect.
+        let animating_after_detach =
+            ctrl.tick_frame_with_resolver(16.67, |_| TargetResolution::Detached);
+        assert!(!animating_after_detach);
+        assert!(ctrl.hover_target.is_none());
+        assert!(!ctrl.hover_bounds.state().visible);
+        assert!(ctrl.selected_target.is_none());
+        assert!(!ctrl.popover_open);
+        assert!(ctrl.pins[0].orphaned);
+        assert_eq!(ctrl.pins[0].rect, rect_a_moved);
+
+        // 6. Remount btn-a -> pin recovers with orphaned == false and new node_id.
+        let rect_a_remounted = Rect::new(30.0, 40.0, 100.0, 40.0);
+        ctrl.tick_frame_with_resolver(16.67, |t| {
+            if t.dom_id.as_deref() == Some("btn-a") {
+                TargetResolution::Resolved {
+                    bounds: rect_a_remounted,
+                    border_radii: None,
+                    rematched_node_id: Some(303),
+                }
+            } else {
+                TargetResolution::Detached
+            }
+        });
+        assert!(!ctrl.pins[0].orphaned);
+        assert_eq!(ctrl.pins[0].annotation.target.node_id, 303);
+        assert_eq!(ctrl.pins[0].rect, rect_a_remounted);
+
+        // 7. Clearing hover when already empty returns false.
+        assert!(!ctrl.on_hover_target(None));
+    }
 }

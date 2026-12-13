@@ -1,53 +1,37 @@
+use dioxus::prelude::*;
+
+pub use crate::host_overlay::LensHostConfig;
+
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use std::rc::Rc;
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use std::sync::Arc;
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use std::time::Instant;
 
-use dioxus::prelude::*;
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use dioxus_native::winit::event::{ElementState, WindowEvent};
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use dioxus_native::winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use dioxus_native::winit::window::Window;
-use lenscore::{AnnotationIntent, AnnotationStatus, OUTSET_PADDING_PX, Rect, TargetDescriptor};
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
+use lenscore::{AnnotationIntent, Rect};
 
-use crate::blitz::{LENS_OVERLAY_ROOT_VALUE, LENS_OVERLAY_Z_INDEX};
-use crate::controller::{
-    LensController, POPOVER_DEFAULT_HEIGHT_PX, POPOVER_DEFAULT_MARGIN_PX, POPOVER_DEFAULT_WIDTH_PX,
-    compute_popover_position, current_time_ms,
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
+use crate::controller::{LensController, current_time_ms};
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
+use crate::host_overlay::{
+    LENS_OVERLAY_ROOT_VALUE, LensOverlayLayers, OverlaySnapshot, overlay_root_style,
 };
-#[cfg(feature = "hub-client")]
+#[cfg(all(feature = "blitz-native", feature = "hub-client", not(target_arch = "wasm32")))]
 use crate::hub_sync::{HubCommand, HubSyncConfig, HubSyncWorker};
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 use crate::inlay::LensInlayRegistry;
 
-/// Configuration for the [`LensHost`] interactive inspection wrapper component.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LensHostConfig {
-    pub surface_id: String,
-    pub hub_dir: Option<PathBuf>,
-    pub hub_url: Option<String>,
-    pub hub_token: Option<String>,
-    pub capture_dir: Option<PathBuf>,
-    pub initial_picker_active: bool,
-    pub reduced_motion: bool,
-    pub enable_hub_sync: bool,
-}
-
-impl Default for LensHostConfig {
-    fn default() -> Self {
-        Self {
-            surface_id: "native-main".to_string(),
-            hub_dir: None,
-            hub_url: None,
-            hub_token: None,
-            capture_dir: None,
-            initial_picker_active: false,
-            reduced_motion: false,
-            enable_hub_sync: true,
-        }
-    }
-}
-
-#[cfg(all(target_os = "macos", feature = "hub-client"))]
+#[cfg(all(target_os = "macos", feature = "blitz-native", feature = "hub-client", not(target_arch = "wasm32")))]
 fn wake_macos_main_runloop() {
     unsafe extern "C" {
         fn CFRunLoopGetMain() -> *mut std::ffi::c_void;
@@ -61,36 +45,7 @@ fn wake_macos_main_runloop() {
     }
 }
 
-fn format_target_badge(target: &TargetDescriptor) -> String {
-    if let Some(ref dom_id) = target.dom_id
-        && !dom_id.is_empty()
-    {
-        return format!("{}#{dom_id}", target.tag);
-    }
-    if let Some(first_class) = target.classes.first() {
-        return format!("{}.{first_class}", target.tag);
-    }
-    target.tag.clone()
-}
-
-fn pin_status_color(status: AnnotationStatus) -> &'static str {
-    match status {
-        AnnotationStatus::Pending => "#3b82f6",
-        AnnotationStatus::Acknowledged => "#f59e0b",
-        AnnotationStatus::Resolved => "#10b981",
-        AnnotationStatus::Dismissed => "#6b7280",
-    }
-}
-
-fn pin_status_symbol(status: AnnotationStatus) -> &'static str {
-    match status {
-        AnnotationStatus::Pending => "",
-        AnnotationStatus::Acknowledged => "•",
-        AnnotationStatus::Resolved => "✓",
-        AnnotationStatus::Dismissed => "×",
-    }
-}
-
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 fn read_viewport_size(
     host_handle: &Rc<RefCell<Option<dioxus_native::NodeHandle>>>,
     fallback: (f32, f32),
@@ -106,6 +61,7 @@ fn read_viewport_size(
     fallback
 }
 
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 #[derive(Clone)]
 struct SharedHostRuntime {
     controller: Rc<RefCell<LensController>>,
@@ -118,12 +74,14 @@ struct SharedHostRuntime {
     rev: Signal<u64>,
 }
 
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 impl PartialEq for SharedHostRuntime {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.controller, &other.controller)
     }
 }
 
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 impl SharedHostRuntime {
     fn bump_rev(&mut self) {
         let next = self.rev.peek().wrapping_add(1);
@@ -138,6 +96,7 @@ impl SharedHostRuntime {
     }
 }
 
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 #[component]
 fn LensNativeWindowBridge(runtime: SharedHostRuntime) -> Element {
     let window = dioxus_native::use_window();
@@ -278,12 +237,14 @@ fn LensNativeWindowBridge(runtime: SharedHostRuntime) -> Element {
     rsx! {}
 }
 
-/// Interactive Lens overlay host component for Dioxus Native (Blitz) applications.
+/// Interactive Lens overlay host component for Dioxus applications.
 ///
-/// Wraps application `children` without disturbing layout (`display: contents;`) and
-/// mounts a single `data-lens-overlay="root"` fixed container holding strictly
-/// `position: absolute` overlay layers (picker shield, animated highlight box, numbered
-/// pin badges, viewport-clamped inline annotation popover, and compact toolbar pill).
+/// Dispatches via 3 mutually exclusive target/feature implementations:
+/// - `all(feature = "web-dom", target_arch = "wasm32")` -> Browser Web DOM runtime
+/// - `all(feature = "blitz-native", not(target_arch = "wasm32"))` -> Blitz Native runtime
+/// - `all(feature = "web-dom", not(feature = "blitz-native"), not(target_arch = "wasm32"))` ->
+///   non-wasm host passthrough fallback
+#[cfg(all(feature = "blitz-native", not(target_arch = "wasm32")))]
 #[component]
 pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> Element {
     let maybe_window = use_hook(|| {
@@ -357,86 +318,16 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
     let _current_rev = rev();
 
     // Snapshot view state cleanly before building RSX so RefCell is never held across renders.
-    let (
-        picker_active,
-        bounds_state,
-        hover_badge,
-        pins_snapshot,
-        active_pin_id,
-        popover_open,
-        selected_target,
-        draft_comment,
-        draft_intent,
-        pending_count,
-        hub_online,
-        queued_count,
-    ) = {
+    let snapshot = {
         let ctrl = controller.borrow();
-        (
-            ctrl.picker_active,
-            ctrl.hover_bounds.state(),
-            ctrl.hover_target.as_ref().map(format_target_badge),
-            ctrl.pins.clone(),
-            ctrl.active_pin_id.clone(),
-            ctrl.popover_open,
-            ctrl.selected_target.clone(),
-            ctrl.draft_comment.clone(),
-            ctrl.draft_intent,
-            ctrl.pending_count(),
-            ctrl.hub_online,
-            ctrl.queued_outbound_count,
-        )
+        OverlaySnapshot::from_controller(&ctrl)
     };
+    let picker_active = snapshot.picker_active;
 
     let viewport = read_viewport_size(&host_handle, last_viewport.get());
     last_viewport.set(viewport);
 
-    let overlay_root_style = format!(
-        "position: fixed; inset: 0; z-index: {LENS_OVERLAY_Z_INDEX}; pointer-events: none; overflow: hidden;"
-    );
-
-    // Layer 2: Persistent highlight box styling.
-    let highlight_style = if bounds_state.visible && bounds_state.current.is_valid() {
-        let outset = bounds_state.current.outset(OUTSET_PADDING_PX);
-        let r = bounds_state.radii;
-        let tl = if r.top_left > 0.0 { r.top_left } else { 2.0 };
-        let tr = if r.top_right > 0.0 { r.top_right } else { 2.0 };
-        let br = if r.bottom_right > 0.0 {
-            r.bottom_right
-        } else {
-            2.0
-        };
-        let bl = if r.bottom_left > 0.0 {
-            r.bottom_left
-        } else {
-            2.0
-        };
-        format!(
-            "position: absolute; left: {:.2}px; top: {:.2}px; width: {:.2}px; height: {:.2}px; \
-             z-index: 2; pointer-events: none; box-sizing: border-box; \
-             border: 2px solid #3b82f6; background: rgba(59, 130, 246, 0.12); \
-             border-radius: {:.2}px {:.2}px {:.2}px {:.2}px;",
-            outset.x, outset.y, outset.width, outset.height, tl, tr, br, bl
-        )
-    } else {
-        "position: absolute; left: 0px; top: 0px; width: 0px; height: 0px; \
-         z-index: 2; pointer-events: none; display: none;"
-            .to_string()
-    };
-
-    // Layer 4: Inline popover geometry (strictly viewport-clamped).
-    let popover_placement = if popover_open {
-        selected_target.as_ref().map(|target| {
-            compute_popover_position(
-                target.bounds,
-                (POPOVER_DEFAULT_WIDTH_PX, POPOVER_DEFAULT_HEIGHT_PX),
-                viewport,
-                POPOVER_DEFAULT_MARGIN_PX,
-            )
-        })
-    } else {
-        None
-    };
+    let root_style = overlay_root_style();
 
     let surface_id_move = config.surface_id.clone();
     let surface_id_down = config.surface_id.clone();
@@ -444,6 +335,8 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
 
     let mut rt_move = runtime.clone();
     let mut rt_down = runtime.clone();
+    let mut rt_pin = runtime.clone();
+    let mut rt_intent = runtime.clone();
     let mut rt_submit = runtime.clone();
     let mut rt_cancel = runtime.clone();
     let mut rt_input = runtime.clone();
@@ -455,15 +348,6 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
     let host_handle_mount = host_handle.clone();
     let last_viewport_mount = last_viewport.clone();
     let overlay_handle_mount = overlay_root_handle.clone();
-
-    let online_label = if hub_online {
-        "Hub".to_string()
-    } else if queued_count > 0 {
-        format!("Offline ({queued_count})")
-    } else {
-        "Offline".to_string()
-    };
-    let online_dot_color = if hub_online { "#10b981" } else { "#9ca3af" };
 
     rsx! {
         div {
@@ -488,7 +372,7 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
 
             div {
                 "data-lens-overlay": LENS_OVERLAY_ROOT_VALUE,
-                style: "{overlay_root_style}",
+                style: "{root_style}",
                 onmounted: move |evt: Event<MountedData>| {
                     if let Some(handle) = evt.downcast::<dioxus_native::NodeHandle>() {
                         *overlay_handle_mount.borrow_mut() = Some(handle.clone());
@@ -589,278 +473,82 @@ pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> 
                     }
                 }
 
-                // Layer 2: Persistent highlight box
-                div {
-                    "data-lens-overlay": "highlight",
-                    style: "{highlight_style}",
-                    if bounds_state.visible && let Some(ref badge) = hover_badge {
-                        div {
-                            "data-lens-overlay": "highlight-badge",
-                            style: "position: absolute; left: 0px; top: -22px; pointer-events: none; \
-                                    padding: 2px 6px; border-radius: 4px; background: #1d4ed8; \
-                                    color: #ffffff; font-size: 11px; font-family: monospace; white-space: nowrap;",
-                            "{badge}"
-                        }
-                    }
-                }
-
-                // Layer 3: Numbered pin badges
-                for (idx, pin) in pins_snapshot.iter().enumerate() {
-                    {
-                        let pin_num = idx + 1;
-                        let pin_id = pin.annotation.id.clone();
-                        let bg = pin_status_color(pin.annotation.status);
-                        let border_style = if pin.orphaned {
-                            "2px dashed #ffffff"
-                        } else {
-                            "2px solid #ffffff"
-                        };
-                        let raw_px = pin.rect.x + pin.rect.width * pin.annotation.pin_offset[0] - 12.0;
-                        let raw_py = pin.rect.y + pin.rect.height * pin.annotation.pin_offset[1] - 12.0;
-                        let px = raw_px.clamp(0.0, (viewport.0 - 24.0).max(0.0));
-                        let py = raw_py.clamp(0.0, (viewport.1 - 24.0).max(0.0));
-                        let reply_count = pin.annotation.thread.len();
-                        let status_sym = pin_status_symbol(pin.annotation.status);
-                        let label = if reply_count > 0 {
-                            format!("{pin_num}{status_sym}·{reply_count}")
-                        } else if !status_sym.is_empty() {
-                            format!("{pin_num}{status_sym}")
-                        } else {
-                            format!("{pin_num}")
-                        };
-                        let pin_style = format!(
-                            "position: absolute; left: {px:.2}px; top: {py:.2}px; min-width: 24px; height: 24px; \
-                             padding: 0 5px; border-radius: 999px; background: {bg}; color: #ffffff; \
-                             border: {border_style}; box-sizing: border-box; z-index: 3; pointer-events: auto; \
-                             font-size: 11px; font-weight: 600; display: flex; align-items: center; \
-                             justify-content: center; cursor: pointer;"
-                        );
-                        let is_active = active_pin_id.as_deref() == Some(pin_id.as_str());
-                        let mut rt_pin = runtime.clone();
-                        rsx! {
-                            button {
-                                key: "{pin_id}",
-                                "data-lens-overlay": "pin",
-                                "data-lens-pin-id": "{pin_id}",
-                                "data-lens-orphaned": if pin.orphaned { "true" } else { "false" },
-                                style: "{pin_style}",
-                                onclick: move |evt| {
-                                    evt.stop_propagation();
-                                    {
-                                        let mut ctrl = rt_pin.controller.borrow_mut();
-                                        if ctrl.active_pin_id.as_deref() == Some(pin_id.as_str()) {
-                                            ctrl.active_pin_id = None;
-                                        } else {
-                                            ctrl.active_pin_id = Some(pin_id.clone());
-                                        }
-                                    }
-                                    rt_pin.bump_rev();
-                                },
-                                "{label}"
-                            }
-                            if is_active {
-                                {
-                                    let card = compute_popover_position(
-                                        pin.rect,
-                                        (260.0, 120.0),
-                                        viewport,
-                                        POPOVER_DEFAULT_MARGIN_PX,
-                                    );
-                                    let card_style = format!(
-                                        "position: absolute; left: {:.2}px; top: {:.2}px; width: {:.2}px; \
-                                         max-height: {:.2}px; z-index: 3; pointer-events: auto; \
-                                         box-sizing: border-box; padding: 8px 10px; border-radius: 8px; \
-                                         background: #111827; color: #f9fafb; border: 1px solid #374151; \
-                                         font-size: 12px; overflow: auto;",
-                                        card.x, card.y, card.width, card.height
-                                    );
-                                    let status_text = pin.annotation.status.as_str();
-                                    let comment_text = pin.annotation.comment.clone();
-                                    let latest_reply = pin.annotation.thread.last().map(|m| m.content.clone());
-                                    rsx! {
-                                        div {
-                                            "data-lens-overlay": "pin-detail",
-                                            style: "{card_style}",
-                                            div {
-                                                style: "font-weight: 600; margin-bottom: 4px;",
-                                                "#{pin_num} [{status_text}]"
-                                            }
-                                            div { "{comment_text}" }
-                                            if let Some(reply) = latest_reply {
-                                                div {
-                                                    style: "margin-top: 6px; padding-top: 4px; border-top: 1px solid #374151; color: #93c5fd;",
-                                                    "{reply}"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                // Layers 2-5: Shared highlight box, pins, popover, and floating toolbar pill
+                LensOverlayLayers {
+                    snapshot,
+                    viewport,
+                    on_toggle_pin: move |pin_id: String| {
+                        {
+                            let mut ctrl = rt_pin.controller.borrow_mut();
+                            if ctrl.active_pin_id.as_deref() == Some(pin_id.as_str()) {
+                                ctrl.active_pin_id = None;
+                            } else {
+                                ctrl.active_pin_id = Some(pin_id);
                             }
                         }
-                    }
-                }
-
-                // Layer 4: Viewport-clamped inline annotation popover
-                if let (Some(target), Some(placement)) = (selected_target.as_ref(), popover_placement) {
-                    {
-                        let summary = format_target_badge(target);
-                        let dims = format!(
-                            "{}×{}",
-                            target.bounds.width.round() as i32,
-                            target.bounds.height.round() as i32
-                        );
-                        let popover_style = format!(
-                            "position: absolute; left: {:.2}px; top: {:.2}px; width: {:.2}px; height: {:.2}px; \
-                             z-index: 4; pointer-events: auto; box-sizing: border-box; overflow: hidden; \
-                             padding: 10px; border-radius: 8px; background: #111827; color: #f9fafb; \
-                             border: 1px solid #374151; display: flex; flex-direction: column; gap: 8px; \
-                             font-family: sans-serif; font-size: 12px;",
-                            placement.x, placement.y, placement.width, placement.height
-                        );
-
-                        let intents = [
-                            (AnnotationIntent::Fix, "Fix"),
-                            (AnnotationIntent::Change, "Change"),
-                            (AnnotationIntent::Question, "Question"),
-                            (AnnotationIntent::Approve, "Approve"),
-                        ];
-
-                        rsx! {
-                            div {
-                                "data-lens-overlay": "popover",
-                                style: "{popover_style}",
-                                div {
-                                    style: "display: flex; justify-content: space-between; align-items: center; gap: 6px;",
-                                    span {
-                                        style: "font-family: monospace; font-weight: 600; color: #93c5fd; overflow: hidden;",
-                                        "{summary}"
-                                    }
-                                    span {
-                                        style: "color: #9ca3af; font-size: 11px;",
-                                        "{dims}"
-                                    }
-                                }
-                                div {
-                                    style: "display: flex; gap: 4px; flex-wrap: wrap;",
-                                    for (intent, label) in intents {
-                                        {
-                                            let selected = draft_intent == intent;
-                                            let pill_style = if selected {
-                                                "padding: 2px 7px; border-radius: 999px; border: 1px solid #60a5fa; \
-                                                 background: #2563eb; color: #ffffff; font-size: 11px; cursor: pointer;"
-                                            } else {
-                                                "padding: 2px 7px; border-radius: 999px; border: 1px solid #4b5563; \
-                                                 background: #1f2937; color: #d1d5db; font-size: 11px; cursor: pointer;"
-                                            };
-                                            let mut rt_intent = runtime.clone();
-                                            rsx! {
-                                                button {
-                                                    "data-lens-overlay": "intent-pill",
-                                                    style: "{pill_style}",
-                                                    onclick: move |evt| {
-                                                        evt.stop_propagation();
-                                                        rt_intent.controller.borrow_mut().draft_intent = intent;
-                                                        rt_intent.bump_rev();
-                                                    },
-                                                    "{label}"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                input {
-                                    "data-lens-overlay": "comment-input",
-                                    r#type: "text",
-                                    placeholder: "Add note for agent...",
-                                    value: "{draft_comment}",
-                                    style: "width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; \
-                                            border: 1px solid #4b5563; background: #1f2937; color: #f9fafb; font-size: 12px;",
-                                    oninput: move |evt| {
-                                        rt_input.controller.borrow_mut().draft_comment = evt.value();
-                                        rt_input.bump_rev();
-                                    },
-                                }
-                                div {
-                                    style: "display: flex; justify-content: flex-end; gap: 6px;",
-                                    button {
-                                        "data-lens-overlay": "popover-cancel",
-                                        style: "padding: 4px 10px; border-radius: 6px; border: 1px solid #4b5563; \
-                                                background: transparent; color: #d1d5db; font-size: 12px; cursor: pointer;",
-                                        onclick: move |evt| {
-                                            evt.stop_propagation();
-                                            rt_cancel.controller.borrow_mut().handle_escape();
-                                            rt_cancel.bump_rev();
-                                        },
-                                        "Cancel"
-                                    }
-                                    button {
-                                        "data-lens-overlay": "popover-submit",
-                                        style: "padding: 4px 10px; border-radius: 6px; border: 0; \
-                                                background: #2563eb; color: #ffffff; font-size: 12px; font-weight: 600; cursor: pointer;",
-                                        onclick: move |evt| {
-                                            evt.stop_propagation();
-                                            let submitted = rt_submit
-                                                .controller
-                                                .borrow_mut()
-                                                .submit_draft(current_time_ms());
-                                            if let Ok(ann) = submitted {
-                                                #[cfg(feature = "hub-client")]
-                                                rt_submit.send_hub(HubCommand::CreateAnnotation(ann));
-                                                #[cfg(not(feature = "hub-client"))]
-                                                let _ = ann;
-                                                rt_submit.bump_rev();
-                                            }
-                                        },
-                                        "Submit"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Layer 5: Compact bottom-right floating toolbar pill
-                div {
-                    "data-lens-overlay": "toolbar",
-                    style: "position: absolute; bottom: 16px; right: 16px; z-index: 5; pointer-events: auto; \
-                            display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 999px; \
-                            background: #111827; color: #f9fafb; border: 1px solid #374151; font-size: 12px; \
-                            font-family: sans-serif;",
-                    button {
-                        "data-lens-overlay": "picker-toggle",
-                        style: if picker_active {
-                            "padding: 3px 9px; border-radius: 999px; border: 0; background: #2563eb; color: #ffffff; font-size: 12px; cursor: pointer;"
-                        } else {
-                            "padding: 3px 9px; border-radius: 999px; border: 1px solid #4b5563; background: #1f2937; color: #f9fafb; font-size: 12px; cursor: pointer;"
-                        },
-                        onclick: move |evt| {
-                            evt.stop_propagation();
-                            let _active_now = {
-                                let mut ctrl = rt_toggle.controller.borrow_mut();
-                                ctrl.toggle_picker();
-                                ctrl.picker_active
-                            };
+                        rt_pin.bump_rev();
+                    },
+                    on_select_intent: move |intent: AnnotationIntent| {
+                        rt_intent.controller.borrow_mut().draft_intent = intent;
+                        rt_intent.bump_rev();
+                    },
+                    on_comment_input: move |value: String| {
+                        rt_input.controller.borrow_mut().draft_comment = value;
+                        rt_input.bump_rev();
+                    },
+                    on_popover_cancel: move |_| {
+                        rt_cancel.controller.borrow_mut().handle_escape();
+                        rt_cancel.bump_rev();
+                    },
+                    on_popover_submit: move |_| {
+                        let submitted = rt_submit
+                            .controller
+                            .borrow_mut()
+                            .submit_draft(current_time_ms());
+                        if let Ok(ann) = submitted {
                             #[cfg(feature = "hub-client")]
-                            rt_toggle.send_hub(HubCommand::SetPickerMode(_active_now));
-                            rt_toggle.bump_rev();
-                        },
-                        if picker_active { "Picking" } else { "Inspect" }
-                    }
-                    span {
-                        "data-lens-overlay": "pending-badge",
-                        style: "padding: 2px 6px; border-radius: 999px; background: #1f2937; color: #fbbf24; font-size: 11px; font-weight: 600;",
-                        "{pending_count}"
-                    }
-                    span {
-                        "data-lens-overlay": "hub-status",
-                        style: "display: flex; align-items: center; gap: 4px; font-size: 11px; color: #d1d5db;",
-                        span {
-                            style: "width: 7px; height: 7px; border-radius: 999px; background: {online_dot_color}; display: inline-block;",
+                            rt_submit.send_hub(HubCommand::CreateAnnotation(ann));
+                            #[cfg(not(feature = "hub-client"))]
+                            let _ = ann;
+                            rt_submit.bump_rev();
                         }
-                        "{online_label}"
-                    }
+                    },
+                    on_toggle_picker: move |_| {
+                        let _active_now = {
+                            let mut ctrl = rt_toggle.controller.borrow_mut();
+                            ctrl.toggle_picker();
+                            ctrl.picker_active
+                        };
+                        #[cfg(feature = "hub-client")]
+                        rt_toggle.send_hub(HubCommand::SetPickerMode(_active_now));
+                        rt_toggle.bump_rev();
+                    },
                 }
             }
         }
     }
+}
+
+/// Interactive Lens overlay host component for browser Web DOM (`dioxus-web`) applications.
+#[cfg(all(feature = "web-dom", target_arch = "wasm32"))]
+#[component]
+pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> Element {
+    rsx! {
+        crate::web::host::WebLensHost {
+            config,
+            {children}
+        }
+    }
+}
+
+/// Non-wasm host passthrough fallback when compiled with `web-dom` without `blitz-native`.
+#[cfg(all(
+    feature = "web-dom",
+    not(feature = "blitz-native"),
+    not(target_arch = "wasm32")
+))]
+#[component]
+pub fn LensHost(children: Element, #[props(default)] config: LensHostConfig) -> Element {
+    let _ = config;
+    rsx! { {children} }
 }

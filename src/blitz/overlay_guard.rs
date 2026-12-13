@@ -1,14 +1,7 @@
 use blitz_dom::traversal::TreeTraverser;
 use blitz_dom::{BaseDocument, NodeId, taffy};
 
-/// HTML attribute name marking the Lens overlay root and its descendant overlay elements.
-pub const LENS_OVERLAY_ATTR: &str = "data-lens-overlay";
-
-/// Attribute value identifying the single Lens overlay root element (`data-lens-overlay="root"`).
-pub const LENS_OVERLAY_ROOT_VALUE: &str = "root";
-
-/// Stacking z-index reserved for the Lens overlay root container.
-pub const LENS_OVERLAY_Z_INDEX: i32 = 2_147_483_640;
+pub use crate::host_overlay::{LENS_OVERLAY_ATTR, LENS_OVERLAY_ROOT_VALUE, LENS_OVERLAY_Z_INDEX};
 
 const OFF_SCREEN_COORD: f32 = -1_000_000.0;
 

@@ -39,6 +39,11 @@ repository = "https://github.com/spanlane/lensoxus"
 homepage = "https://github.com/spanlane/lensoxus"
 autotests = false
 
+[[example]]
+name = "web_dom_dogfood"
+path = "examples/web_dom_dogfood.rs"
+required-features = ["web-dom"]
+
 [features]
 default = ["blitz-native", "blitz-capture", "hub-client"]
 blitz-native = ["dep:blitz-dom", "dep:blitz-traits", "dep:dioxus-native"]
@@ -51,6 +56,7 @@ blitz-capture = [
     "dep:png",
 ]
 hub-client = ["dep:lens-hub"]
+web-dom = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys"]
 
 [dependencies]
 lenscore = { version = "0.1.1", features = ["serde"] }
@@ -67,3 +73,45 @@ anyrender = { version = "0.16.0", optional = true }
 anyrender_vello_cpu = { version = "0.20.0", optional = true }
 peniko = { version = "0.6.0", optional = true }
 png = { version = "0.17", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "Node",
+    "ShadowRoot",
+    "DomRect",
+    "DomRectList",
+    "CssStyleDeclaration",
+    "Event",
+    "EventTarget",
+    "PointerEvent",
+    "MouseEvent",
+    "KeyboardEvent",
+    "AddEventListenerOptions",
+    "Performance",
+    "Location",
+    "UrlSearchParams",
+    "Storage",
+    "Headers",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "EventSource",
+    "MessageEvent",
+    "MutationObserver",
+    "MutationObserverInit",
+    "MutationRecord",
+    "NodeList",
+    "console",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+dioxus = { version = "0.8.0-alpha.4", features = ["web"] }
+web-sys = { version = "0.3", features = ["ShadowRootInit", "ShadowRootMode"] }

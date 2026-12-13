@@ -15,6 +15,7 @@ blitz-html = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-ma
 blitz-paint = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
 blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
 dioxus-native-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
+serde_json = "1.0"
 
 [[test]]
 name = "all"
@@ -27,3 +28,7 @@ path = "tests/lenshost_e2e.rs"
 [[test]]
 name = "inlay_delegation"
 path = "tests/inlay_delegation.rs"
+
+[[test]]
+name = "source_location"
+path = "tests/source_location.rs"

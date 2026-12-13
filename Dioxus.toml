@@ -1,0 +1,10 @@
+[application]
+name = "web_dom_dogfood"
+default_platform = "web"
+
+[web.app]
+title = "Lensoxus Web DOM Dogfood"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src", "examples"]

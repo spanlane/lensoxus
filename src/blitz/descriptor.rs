@@ -1,7 +1,12 @@
 use std::collections::BTreeMap;
 
 use blitz_dom::{BaseDocument, BoundingRect, CopyStyleGetters, Node, NodeData, NodeId, local_name};
-use lenscore::{BorderRadii, Rect, SurfaceKind, TargetDescriptor};
+use lenscore::{BorderRadii, Rect, SourceLocation, SurfaceKind, TargetDescriptor};
+
+use crate::source_location::{
+    DX_COMPONENT_ATTR, DX_SOURCE_ATTR, LENS_COMPONENT_ATTR, LENS_SOURCE_ATTR, NodeSourceAttrs,
+    build_source_location_from_chain,
+};
 
 const MAX_TEXT_PREVIEW_CHARS: usize = 120;
 const MAX_SELECTOR_CLASSES: usize = 2;
@@ -331,6 +336,33 @@ fn build_ancestor_path(doc: &BaseDocument, node_id: NodeId) -> Vec<String> {
     path
 }
 
+fn attr_value<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
+    node.attrs()?
+        .iter()
+        .find(|attr| &*attr.name.local == name)
+        .map(|attr| attr.value.as_str())
+}
+
+fn extract_source_location(doc: &BaseDocument, node_id: NodeId) -> Option<SourceLocation> {
+    let mut chain = Vec::new();
+    let mut current = Some(node_id);
+    while let Some(id) = current {
+        let Some(node) = doc.get_node(id) else {
+            break;
+        };
+        if node.is_element() {
+            chain.push(NodeSourceAttrs {
+                dx_source: attr_value(node, DX_SOURCE_ATTR),
+                lens_source: attr_value(node, LENS_SOURCE_ATTR),
+                dx_component: attr_value(node, DX_COMPONENT_ATTR),
+                lens_component: attr_value(node, LENS_COMPONENT_ATTR),
+            });
+        }
+        current = node.parent;
+    }
+    build_source_location_from_chain(chain)
+}
+
 /// Extracts a canonical [`TargetDescriptor`] for an element `node_id` in a Blitz [`BaseDocument`].
 ///
 /// Returns `None` if `node_id` does not exist, is not an element, or has no valid viewport bounds.
@@ -364,6 +396,7 @@ pub fn extract_target_descriptor(
     let selector = build_selector(doc, node_id);
     let ancestor_path = build_ancestor_path(doc, node_id);
     let border_radii = extract_border_radii(doc, node_id, bounds);
+    let source_location = extract_source_location(doc, node_id);
 
     Some(TargetDescriptor {
         surface_id: surface_id.to_string(),
@@ -379,7 +412,7 @@ pub fn extract_target_descriptor(
         bounds,
         border_radii,
         inlay_slot_id: None,
-        source_location: None,
+        source_location,
         metadata: BTreeMap::new(),
     })
 }
