@@ -752,3 +752,258 @@ fn descriptor_selector_inline_input_and_radii_edge_cases() {
         extract_target_descriptor(&doc, "edge-surface", input_id).expect("input descriptor");
     assert_eq!(input_desc.text_preview.as_deref(), Some("typed value"));
 }
+
+#[test]
+fn fm_4_5_viewport_scroll_hit_test_and_viewport_rect_parity() {
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+<style>
+  html, body {{ margin: 0; padding: 0; width: 1200px; height: 2000px; }}
+  #normal-target {{
+    position: absolute; left: 180px; top: 520px; width: 120px; height: 60px;
+    background: #224466;
+  }}
+  #fixed-target {{
+    position: fixed; left: 40px; top: 30px; width: 140px; height: 50px; z-index: 15;
+    background: #664422;
+  }}
+  #nested-scroller {{
+    position: absolute; left: 320px; top: 560px; width: 180px; height: 120px;
+    overflow: auto;
+  }}
+  #nested-spacer {{ height: 150px; }}
+  #nested-target {{ width: 140px; height: 50px; background: #226644; }}
+  #overlay-root {{
+    position: fixed; inset: 0; z-index: {LENS_OVERLAY_Z_INDEX};
+    pointer-events: none; overflow: hidden;
+  }}
+  #overlay-shield {{
+    position: absolute; inset: 0; pointer-events: auto;
+  }}
+</style>
+</head>
+<body>
+  <div id="normal-target">Normal</div>
+  <div id="fixed-target">Fixed</div>
+  <div id="nested-scroller">
+    <div id="nested-spacer"></div>
+    <div id="nested-target">Nested</div>
+  </div>
+  <div id="overlay-root" {LENS_OVERLAY_ATTR}="{LENS_OVERLAY_ROOT_VALUE}">
+    <div id="overlay-shield" {LENS_OVERLAY_ATTR}="shield"></div>
+  </div>
+</body>
+</html>"#
+    );
+
+    let mut doc = HtmlDocument::from_html(&html, test_doc_config(800, 600));
+    doc.resolve_at_time_origin();
+
+    let normal_id = find_by_id(&doc, "normal-target");
+    let fixed_id = find_by_id(&doc, "fixed-target");
+    let nested_scroller_id = find_by_id(&doc, "nested-scroller");
+    let nested_target_id = find_by_id(&doc, "nested-target");
+    let overlay_root_id = find_overlay_root(&doc).expect("overlay root must exist");
+
+    // Scroll both the document viewport and the nested overflow container.
+    let mut scroll = doc.viewport_scroll();
+    scroll.x = 60.0;
+    scroll.y = 400.0;
+    doc.set_viewport_scroll(scroll);
+    doc.get_node_mut(nested_scroller_id)
+        .expect("nested scroller")
+        .scroll_offset_mut()
+        .y = 120.0;
+
+    // 1. Scrolled normal-flow target: page (180, 520) - scroll (60, 400) = viewport (120, 120).
+    let normal_rect = resolve_node_viewport_rect(&doc, normal_id)
+        .expect("normal target must resolve viewport rect");
+    assert!((normal_rect.x - 120.0).abs() <= 1.0, "{normal_rect:?}");
+    assert!((normal_rect.y - 120.0).abs() <= 1.0, "{normal_rect:?}");
+    assert_eq!(
+        hit_ignoring_overlay(
+            &mut doc,
+            Some(overlay_root_id),
+            normal_rect.x + normal_rect.width * 0.5,
+            normal_rect.y + normal_rect.height * 0.5,
+        ),
+        Some(normal_id),
+        "scrolled normal-flow target must be hit at its viewport rect center"
+    );
+
+    // 2. position: fixed target stays anchored at viewport (40, 30) despite viewport_scroll > 0.
+    let fixed_rect = resolve_node_viewport_rect(&doc, fixed_id)
+        .expect("fixed target must resolve viewport rect");
+    assert!((fixed_rect.x - 40.0).abs() <= 1.0, "{fixed_rect:?}");
+    assert!((fixed_rect.y - 30.0).abs() <= 1.0, "{fixed_rect:?}");
+    assert_eq!(
+        hit_ignoring_overlay(
+            &mut doc,
+            Some(overlay_root_id),
+            fixed_rect.x + fixed_rect.width * 0.5,
+            fixed_rect.y + fixed_rect.height * 0.5,
+        ),
+        Some(fixed_id),
+        "position: fixed target must be hit at its viewport rect center while scrolled"
+    );
+
+    // 3. Nested overflow: auto child: page (320, 560+150-120=590) - scroll (60, 400) = viewport (260, 190).
+    let nested_rect = resolve_node_viewport_rect(&doc, nested_target_id)
+        .expect("nested target must resolve viewport rect");
+    assert!((nested_rect.x - 260.0).abs() <= 1.0, "{nested_rect:?}");
+    assert!((nested_rect.y - 190.0).abs() <= 1.0, "{nested_rect:?}");
+    assert_eq!(
+        hit_ignoring_overlay(
+            &mut doc,
+            Some(overlay_root_id),
+            nested_rect.x + nested_rect.width * 0.5,
+            nested_rect.y + nested_rect.height * 0.5,
+        ),
+        Some(nested_target_id),
+        "nested scrolled target must be hit at its viewport rect center while document is scrolled"
+    );
+}
+
+#[test]
+fn fm_4_6_overlay_hit_guard_hoisted_content_bbox_restoration_after_scroll() {
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+<style>
+  html, body {{ margin: 0; padding: 0; width: 600px; height: 1600px; }}
+  #target {{
+    position: absolute; left: 80px; top: 500px; width: 120px; height: 60px;
+    background: #336699;
+  }}
+  #overlay-root {{
+    position: fixed; inset: 0; z-index: {LENS_OVERLAY_Z_INDEX};
+    pointer-events: none; overflow: hidden;
+  }}
+  #overlay-shield {{
+    position: absolute; inset: 0; pointer-events: auto;
+  }}
+</style>
+</head>
+<body>
+  <div id="target">Target</div>
+  <div id="overlay-root" {LENS_OVERLAY_ATTR}="{LENS_OVERLAY_ROOT_VALUE}">
+    <div id="overlay-shield" {LENS_OVERLAY_ATTR}="shield"></div>
+  </div>
+</body>
+</html>"#
+    );
+
+    let mut doc = HtmlDocument::from_html(&html, test_doc_config(600, 400));
+    doc.resolve_at_time_origin();
+
+    let target_id = find_by_id(&doc, "target");
+    let overlay_root_id = find_overlay_root(&doc).expect("overlay root must exist");
+    let overlay_shield_id = find_by_id(&doc, "overlay-shield");
+
+    let mut scroll = doc.viewport_scroll();
+    scroll.y = 420.0;
+    doc.set_viewport_scroll(scroll);
+
+    let rect =
+        resolve_node_viewport_rect(&doc, target_id).expect("target must resolve viewport rect");
+    let cx = rect.x + rect.width * 0.5;
+    let cy = rect.y + rect.height * 0.5;
+
+    // Before guard: raw hit lands on the active picker shield.
+    let raw_before = doc
+        .element_from_point(cx, cy)
+        .expect("raw hit before guard must hit overlay shield");
+    assert_eq!(raw_before, overlay_shield_id);
+
+    // Run hit_ignoring_overlay: hides overlay at -1_000_000, populates hoisted_content_bbox,
+    // and drops guard restoring layout + invalidating geometry_generation.
+    let underlying = hit_ignoring_overlay(&mut doc, Some(overlay_root_id), cx, cy);
+    assert_eq!(underlying, Some(target_id));
+
+    // After guard drop: raw element_from_point MUST still hit the restored overlay shield
+    // (proving hoisted_content_bbox cache was not left poisoned at -1_000_000).
+    let raw_after = doc
+        .element_from_point(cx, cy)
+        .expect("raw hit after guard drop must still hit overlay shield");
+    assert_eq!(
+        raw_after, overlay_shield_id,
+        "hoisted_content_bbox remained poisoned after OverlayHitGuard drop"
+    );
+    assert!(is_in_overlay_subtree(&doc, raw_after, Some(overlay_root_id)));
+}
+
+#[test]
+fn fm_4_7_retina_scale_2x_crop_capture_no_double_scaling() {
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+<style>
+  html, body {{ margin: 0; padding: 0; width: 200px; height: 100px; background: rgb(255, 255, 255); }}
+  #target-box {{
+    position: absolute; left: 40px; top: 20px; width: 60px; height: 40px;
+    background: rgb(0, 180, 220);
+  }}
+  #overlay-root {{
+    position: fixed; inset: 0; z-index: {LENS_OVERLAY_Z_INDEX};
+    pointer-events: none; overflow: hidden;
+  }}
+  #overlay-cover {{
+    position: absolute; inset: 0; background: rgb(255, 0, 0);
+  }}
+</style>
+</head>
+<body>
+  <div id="target-box"></div>
+  <div id="overlay-root" {LENS_OVERLAY_ATTR}="{LENS_OVERLAY_ROOT_VALUE}">
+    <div id="overlay-cover" {LENS_OVERLAY_ATTR}="cover"></div>
+  </div>
+</body>
+</html>"#
+    );
+
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(400, 200, 2.0, ColorScheme::Light)),
+        ..Default::default()
+    };
+    let mut doc = HtmlDocument::from_html(&html, config);
+    doc.resolve_at_time_origin();
+
+    let target_id = find_by_id(&doc, "target-box");
+    let overlay_root_id = find_overlay_root(&doc).expect("overlay root must exist");
+
+    let (png_w, png_h, png_bytes) =
+        capture_target_png_bytes(&mut doc, Some(overlay_root_id), Some(target_id))
+            .expect("Retina 2x PNG capture must succeed");
+    assert_eq!((png_w, png_h), (120, 80), "expected physical crop 60*2 x 40*2");
+
+    let decoder = png::Decoder::new(png_bytes.as_slice());
+    let mut reader = decoder.read_info().expect("valid PNG header");
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).expect("valid PNG frame");
+    assert_eq!((info.width, info.height), (120, 80));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+
+    let pixels = &buf[..info.buffer_size()];
+    let center_idx = ((40 * info.width + 60) * 4) as usize;
+    let center_px = &pixels[center_idx..center_idx + 4];
+    assert_eq!(
+        center_px,
+        &[0, 180, 220, 255],
+        "center pixel must match target color (no double-scaling or overlay leak)"
+    );
+
+    let red_pixels = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 100 && px[1] < 50 && px[2] < 50)
+        .count();
+    assert_eq!(
+        red_pixels, 0,
+        "overlay leaked {red_pixels} red pixels into Retina 2x capture"
+    );
+}

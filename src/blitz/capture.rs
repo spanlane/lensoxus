@@ -85,7 +85,7 @@ pub fn capture_target_rgba(
                     &KurboRect::new(0.0, 0.0, width as f64, height as f64),
                     AntiAliasing::default(),
                 );
-                blitz_paint::paint_scene(scene, doc, scale, width, height, 0, 0);
+                blitz_paint::paint_scene(scene, doc, 1.0, width, height, 0, 0);
             },
             width,
             height,

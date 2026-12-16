@@ -10,11 +10,12 @@ lensoxus = { path = "../.." }
 lenscore = { version = "0.1.1", features = ["serde"] }
 lens-hub = { path = "../lens-hub" }
 dioxus = { version = "0.8.0-alpha.4", default-features = false, features = ["hooks", "html", "mounted", "signals", "macro"] }
-blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
-blitz-html = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
-blitz-paint = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
-blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
-dioxus-native-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
+blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17" }
+blitz-html = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17" }
+blitz-paint = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17" }
+blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17" }
+dioxus-native-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.17" }
+png = "0.17"
 serde_json = "1.0"
 
 [[test]]

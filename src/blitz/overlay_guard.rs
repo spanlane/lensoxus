@@ -77,6 +77,11 @@ impl<'a> OverlayHitGuard<'a> {
             Some(saved)
         });
 
+        if saved_layout.is_some() {
+            let scroll = doc.viewport_scroll();
+            doc.set_viewport_scroll(scroll);
+        }
+
         Self {
             doc,
             overlay_root_id: resolved_root,
@@ -107,6 +112,8 @@ impl Drop for OverlayHitGuard<'_> {
             && node.try_layout_data().is_some()
         {
             *node.final_layout_mut() = saved;
+            let scroll = self.doc.viewport_scroll();
+            self.doc.set_viewport_scroll(scroll);
         }
     }
 }
